@@ -60,7 +60,7 @@ Sophgo 桌面产测工具用于 SE9 / SE13 系列产品的**整机接口功能�
 | 网线 | N+1 根 | N 台 DUT + PC |
 | HDMI 显示器 + 线 | 1 套 | HDMI 接口测试（人工确认） |
 | U 盘（USB 3.0） | ≥1 个 | USB 存储测试（选中 usb_check 时必须有） |
-| 3.5mm 耳麦 | 1 副 | 音频测试 |
+| 3.5mm 耳麦 | 1 副 | SE9 音频测试（SE13 为片内回环，无需耳麦） |
 | NVMe SSD | 1 块 | SSD 测试（选中 drive_check 时必须有，**会被分区格式化**） |
 | 4G/5G Dongle | 各 1 个 | 无线测试（选中时必须有） |
 | 母对母杜邦线 | ≥3 根 | SE13 Phoenix 端子跳线 |
@@ -233,11 +233,13 @@ SE13 示例：
 |------|--------|
 | 烧录 | 烧录 eMMC / OEM / 主板 SN / 设备 SN / SN / MAC / 接口标志 |
 | 基础检查 | 芯片型号 / DDR 容量 / 固件版本 / eMMC 分区 |
-| 外设自动检查 | Phoenix / 音频 / USB |
+| 外设自动检查 | Phoenix / 音频（SE13 片内回环） / USB |
 | 外设人工检查 | LED / HDMI / 电源键 / 复位键 / RTC 电池 |
 | 网络检查 | 以太网 / 4G / 5G / WiFi / 蓝牙 |
 | 存储/文件 | 硬盘（SSD）/ 上传测试文件 / 清理测试文件 |
 | 凤凰端子IO测试 | RS232 / RS485 / GPIO / CAN |
+
+> SE13 音频为**片内回环**（`group1_loopback` / `group2_loopback`），`check_audio_all.sh` 依次跑 case_a + case_b，用 8ch 参考音频比对，约 30s，不需要外接耳麦。
 
 - **全选 / 取消全选**：工具栏按钮。
 - **写入OEM**：SE13 默认关闭（OEM/SN/MAC 由 `burn_oem` 统一写入，需 profile 参数，桌面端暂未接入）；SE9 首次测试或更换 eMMC 后勾选。
@@ -361,6 +363,12 @@ exec_cmd = "./test_network.sh"
 pass_flag = QA_PASS_NETWORK
 fail_flag = QA_FAIL_NETWORK
 case_timeout = 120
+
+[AUDIO]
+exec_cmd = "./check_audio_all.sh"
+pass_flag = QA_PASS_AUDIO
+fail_flag = QA_FAIL_AUDIO
+case_timeout = 180
 ```
 
 ### 7.3 DTS 目录（`platforms/<平台>/config/dts_catalog.ini`）
@@ -404,6 +412,7 @@ cv84x6 = 8G,16G,24G,32G,64G
 | CAN 失败 | 缺终端电阻 | 加 120Ω 或双板对测 |
 | 4G/WiFi/SSD/U 盘 FAIL | 硬件未插或接口未识别 | 插好硬件；确认未被系统识别 |
 | SSD 测试后数据丢失 | 空盘自动分区格式化 | 测试前确认盘内无重要数据 |
+| 音频失败（SE13） | 回环声卡未注册 / 参考音频缺失 | 确认 `group1_loopback`、`group2_loopback` 存在，`audio_test/ref/*.wav` 已上传；无需耳麦 |
 | HDMI 无显示 | 线/显示器问题 | 换线、确认显示器输入源 |
 | 打包 warning `EndUpdateResourceW 拒绝访问` | Defender/OneDrive 占用 exe | 加排除项或换本地纯英文路径重打 |
 

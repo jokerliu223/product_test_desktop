@@ -156,10 +156,11 @@ DTS 类型决定 DUT 该烧录哪一份设备树，测试前必须先选对。
 
 ### 3.5 SE13 平台说明
 
-- `platforms/SE13/scripts/` **只包含接口功能测试脚本**（19 个），不含性能/稳定性压测脚本，目录自包含（公共函数已内联，不再引用 `test_common.sh`）。
+- `platforms/SE13/scripts/` **只包含接口功能测试脚本**（21 个，含音频回环 `check_audio_all.sh` / `check_audio_loopback.sh`），不含性能/稳定性压测脚本，目录自包含（公共函数已内联，不再引用 `test_common.sh`）。
 - **eth1（固定 `192.168.150.1`）**：单台直连调试时使用，PC 侧固定 `192.168.150.223`，脚本经该链路完成上传与 SSH 执行。
 - **eth0（DHCP）**：批量产线测试时使用，必须接入产线路由器并取得同网段的局域网 IP（如 `192.168.1.x`），否则无法扫描/上传。
-- 默认启用的测试项见 `platforms/SE13/config/test_case_config.ini`（USB / SSD / 网络 / eMMC / 4G / WiFi 等接口项）。
+- 默认启用的测试项见 `platforms/SE13/config/test_case_config.ini`（USB / SSD / 网络 / eMMC / 4G / WiFi / 音频等接口项）。
+- **音频回环（audio_check）**：`check_audio_all.sh` 依次执行 case_a（group1 mux）与 case_b（group2 直连），使用 `audio_test/ref/promise_16k_32bit_8ch_12s.wav` 参考音频做片内播放+录音比对，无需外接耳麦；总耗时约 30s。
 - **选中即要求硬件在位（缺失判 FAIL）**：桌面端只执行被勾选/启用的用例；一旦用例被选中，4G 模块、WiFi 网卡、SSD、USB 存储等硬件缺失即判 **FAIL**（通常为接口识别问题），不再以 SKIP 放过。
 - **SSD 裸盘会被自动分区/格式化**：`test_ssd.sh` 检测到无分区的 NVMe 裸盘时，会自动 `fdisk` 分区并 `mkfs.ext4` 格式化 `/dev/nvme0n1p1`，**该 SSD 上原有数据会被清空**；分区/格式化失败记录 FAIL 及原因。
 
@@ -327,7 +328,7 @@ case_timeout = 120
 | GPIO 失败 | DO→DI 跳线未接 | 确认 DO1→DI1, DO2→DI2 |
 | RS485 失败 | SE13 半双工 | 需 2 台对测 |
 | CAN 失败 | 缺终端电阻 | 加 120Ω 电阻或双板对测 |
-| 音频失败 | 缺麦克风 | 用带麦克风的耳麦 |
+| 音频失败（SE13） | 回环声卡未注册 / 参考音频缺失 | 确认 `group1_loopback`、`group2_loopback` 存在，`audio_test/ref/*.wav` 已上传；SE13 无需耳麦 |
 | 4G/WiFi/USB 存储/SSD 失败 | 选中该用例但硬件缺失或未识别 | 该用例选中即要求硬件在位，缺失判 FAIL；检查模块插接、驱动与 `lsusb`/`lspci`/`lsblk` 枚举 |
 | SSD 测试前提示格式化 | NVMe 为裸盘（无分区） | `test_ssd.sh` 会自动分区并 `mkfs.ext4`，**SSD 数据会被清空**，请勿使用有数据的盘 |
 

@@ -1,0 +1,818 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Sophgo 桌面产测工具使用手册</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>📊</text></svg>" type="image/svg+xml">
+<style>
+/* ========== 核心布局 ========== */
+:root { --sidebar-w: 220px; }
+
+html { font-size: 16px; }
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 16px;
+  color: #333; background: #fff; margin: 0; padding: 0;
+}
+
+html, body { height: 100%; overflow: hidden; }
+
+/* ========== 阅读模式 ========== */
+.read-mode { display: flex; justify-content: center; height: 100vh; }
+.read-mode .page-container { display: flex; height: 100vh; max-width: 1300px; width: 100%; min-width: 0; }
+
+
+/* 阅读模式 - 左侧目录栏 */
+#toc-sidebar {
+  flex-shrink: 0; background: #f5f5f5;
+  height: 100vh;
+  width: var(--sidebar-w);
+  display: flex; flex-direction: column;
+  border-right: 1px solid #e0e0e0;
+  padding: 0 12px; z-index: 100;
+  box-shadow: 1px 0 4px rgba(0,0,0,0.04);
+}
+.sidebar-logo {
+  display: flex; align-items: center; gap: 10px;
+  padding: 16px 8px; border-bottom: 1px solid #e0e0e0;
+  flex-shrink: 0;
+}
+.sidebar-logo .logo-icon { font-size: 28px; }
+.sidebar-logo .logo-word { font-size: 16px; font-weight: 700; color: #1565c0; }
+.sidebar-logo .logo-sub { font-size: 11px; color: #999; }
+#toc-sidebar nav { flex: 1; overflow-y: auto; padding: 8px 0; }
+#toc-sidebar nav a {
+  display: block; font-size: 14px; color: #666;
+  text-decoration: none; padding: 5px 8px;
+  border-radius: 4px; margin-bottom: 2px;
+  transition: all 0.15s; border-left: 3px solid transparent;
+  cursor: default;
+}
+#toc-sidebar nav a:hover { background: #f0f4ff; color: #1565c0; }
+#toc-sidebar nav a.active { background: #e3f0ff; color: #1565c0; font-weight: 600; border-left-color: #5b7fa5; }
+#toc-sidebar nav a.toc-h3 { padding-left: 20px; font-size: 13px; }
+#toc-sidebar nav a.toc-rev { margin-top: 12px; padding-top: 10px; border-top: 1px dashed #d0d0d0; color: #888; font-size: 13px; }
+.sidebar-footer {
+  padding: 12px 0; font-size: 12px; color: #999;
+  border-top: 1px solid #e0e0e0; text-align: center;
+  flex-shrink: 0;
+}
+
+/* 阅读模式 - 右侧主内容区 */
+#main-content { flex: 1; padding: 20px 40px; outline: none; overflow-y: auto; height: 100vh; min-width: 0; cursor: default; }
+#main-content > p:not(.num-item):not(.title-meta) { margin-left: 15px; }
+#main-content > table { margin-left: 15px; }
+h1 { color: #1565c0; font-size: 26px; font-weight: 700; margin: 0; }
+h1.doc-title-wrap {
+  text-align: center; padding: 50px 20px; margin: 0 0 50px 0;
+  border: 2px solid #5b7fa5; border-radius: 8px;
+  background: #e3f2fd;
+  position: relative;
+  display: inline-block; width: 100%;
+  box-sizing: border-box;
+}
+
+.meta { text-align: center; color: #666; font-size: 14px; margin: 14px 0 20px; }
+.rule-item {
+  background: #f0f4ff; border-left: 4px solid #5b7fa5; border-radius: 4px;
+  padding: 8px 14px; margin: 12px 0 8px; font-weight: 600; font-size: 15px; color: #1a1a1a;
+}
+.rule-item-num { color: #1565c0; margin-right: 8px; }
+ol.sub-items { margin-top: 6px; padding-left: 0; list-style-type: none; counter-reset: sub-counter; }
+ol.sub-items > li { counter-increment: sub-counter; display: flex; margin-bottom: 4px; margin-left: calc(15px + 2em); }
+ol.sub-items > li::before { content: counter(sub-counter, lower-alpha) ") "; font-weight: 700; color: #333; min-width: 2em; flex-shrink: 0; }
+ol.sub-items > li > span.sub-text { flex: 1; min-width: 0; }
+ul.sub-items-unordered { margin-top: 6px; padding-left: 0; list-style: none; }
+ul.sub-items-unordered > li { display: flex; margin-bottom: 4px; margin-left: calc(15px + 2em); }
+ul.sub-items-unordered > li::before { content: "•"; color: #333; min-width: 1.5em; flex-shrink: 0; }
+ul.sub-items-unordered > li > span.sub-text { flex: 1; min-width: 0; }
+p.num-item { margin: 10px 0 6px 15px; display: flex; align-items: baseline; min-width: 0; }
+p.num-item > strong { flex-shrink: 0; min-width: 2em; }
+p.num-item > .num-text { flex: 1; min-width: 0; }
+p.num-item + p.num-item { margin-top: 12px; }
+p.num-item code { word-break: break-all; }
+.title-meta {
+  text-align: center; color: #888; font-size: 14px; margin-top: 14px; margin-bottom: 0;
+  font-weight: 400;
+}
+h2 { color: #1565c0; border-bottom: 2px solid #5b7fa5; padding-bottom: 4px; margin-top: 32px; scroll-margin-top: 20px; font-size: 18px; }
+h3 { color: #1a1a1a; font-size: 16px; font-weight: 700; margin: 24px 0 10px; padding: 0 0 6px 10px; border-left: 3px solid #5b7fa5; border-bottom: 1px solid #ddd; scroll-margin-top: 20px; }
+table { width: 100%; border-collapse: collapse; background: white; border-radius: 6px; overflow: hidden; box-shadow: 0 1px 3px rgba(0,0,0,0.08); margin: 12px 0; }
+th { background: #e8eef6; color: #1a1a1a; padding: 8px 10px; text-align: left; font-size: 14px; font-weight: 700; }
+td { padding: 6px 10px; border-bottom: 1px solid #eee; font-size: 14px; font-weight: 400; }
+tr:hover td { background: #f8f9fa; }
+.good { color: #27ae60; font-weight: bold; }
+.medium { color: #f39c12; font-weight: bold; }
+.bad { color: #e74c3c; font-weight: bold; }
+
+/* Checklist 表格 */
+table.checklist { font-size: 14px; }
+table.checklist th { text-align: center; font-size: 14px; font-weight: 700; white-space: nowrap; }
+table.checklist td:nth-child(1) { text-align: center; width: 40px; }
+table.checklist td:nth-child(2) { white-space: nowrap; font-weight: 500; }
+table.checklist td:nth-child(4),
+table.checklist td:nth-child(5) { width: 80px; }
+p { margin: 8px 0; line-height: 1.6; }
+
+/* ========== 内容样式组件 ========== */
+/* 用法：在套用时勾选需要的组件，未使用的从CSS和示例中删除 */
+
+/* 要点框 — 绿色左边线，适合关键结论/核心要点 */
+.key-box {
+  background: #eef6ee; border-left: 4px solid #27ae60;
+  padding: 14px 20px; margin: 20px 0;
+  border-radius: 0 4px 4px 0;
+}
+.key-box p { margin: 4px 0; line-height: 1.6; }
+
+/* 示例框 — 浅蓝灰背景，适合计算示例/操作步骤 */
+.example-box {
+  background: #f7f9fb; border: 1px solid #d5dde5;
+  border-radius: 4px; padding: 18px 22px;
+  margin: 18px 0;
+}
+.example-box .label { font-weight: bold; color: #1565c0; font-size: 15px; margin-bottom: 8px; }
+.example-box p { margin: 4px 0; line-height: 1.6; }
+.example-box .step { margin: 4px 0; padding-left: 1em; }
+.example-box .result { font-weight: bold; color: #1565c0; margin-top: 8px; }
+
+/* 应用框 — 暖色边框，适合总结性应用/一句话结论 */
+.apply-box {
+  background: #fdf8ee; border: 1px solid #e8d5b0;
+  border-radius: 4px; padding: 18px 22px;
+  margin: 18px 0;
+}
+.apply-box .label { font-weight: bold; color: #8b6914; font-size: 15px; margin-bottom: 10px; }
+.apply-box p { margin: 4px 0; line-height: 1.6; }
+
+/* 警告框 — 红色左边线，适合重要警告/禁止事项 */
+.warn-box {
+  background: #fef5f5; border-left: 4px solid #e74c3c;
+  padding: 14px 20px; margin: 20px 0;
+  border-radius: 0 4px 4px 0;
+}
+.warn-box p { margin: 4px 0; line-height: 1.6; }
+
+/* 提示框 — 蓝色左边线，适合补充说明/小提示 */
+.tip-box {
+  background: #eef3ff; border-left: 4px solid #5b7fa5;
+  padding: 14px 20px; margin: 20px 0;
+  border-radius: 0 4px 4px 0;
+}
+.tip-box p { margin: 4px 0; line-height: 1.6; }
+
+/* 滚动条 */
+::-webkit-scrollbar { width: 14px; cursor: default; }
+::-webkit-scrollbar-track { background: #f0f0f0; border-radius: 7px; cursor: default; }
+::-webkit-scrollbar-thumb { background: #d5d5d5; border-radius: 7px; border: 3px solid #f0f0f0; cursor: default; }
+::-webkit-scrollbar-thumb:hover { background: #bbb; cursor: default; }
+
+.diagram { margin: 16px 0; padding: 12px 16px; background: #f8f9fa; border: 1px solid #e0e0e0; border-radius: 6px; overflow-x: auto; font-family: "Courier New", Consolas, monospace; font-size: 13px; line-height: 1.4; white-space: pre; }
+.svg-box { margin: 16px 0; text-align: center; overflow-x: auto; cursor: pointer; }
+.svg-box svg { max-width: 100%; height: auto; }
+.diagram-source[hidden] { display: none !important; }
+.diagram-source { margin: 0; font-family: "Courier New", Consolas, monospace; font-size: 12px; white-space: pre; text-align: left; }
+.mermaid-wrap { margin: 16px 0; text-align: center; overflow-x: auto; background: #fafafa; border: 1px solid #e0e0e0; border-radius: 6px; padding: 12px; }
+.mermaid-wrap .mermaid-raw { font-family: "Courier New", Consolas, monospace; font-size: 12px; line-height: 1.4; white-space: pre; text-align: left; color: #555; padding: 8px; }
+.mermaid-wrap svg { cursor: pointer; }
+pre code { background: transparent; padding: 0; color: #ecf0f1; }
+pre { background: #2c3e50; padding: 12px 16px; border-radius: 6px; overflow-x: auto; font-family: "Courier New", Consolas, monospace; font-size: 13px; line-height: 1.5; }
+pre.mermaid { background: transparent; padding: 0; }
+.footer { text-align: center; color: #999; font-size: 12px; padding: 20px 0; border-top: 1px solid #e0e0e0; margin-top: 40px; }
+/* ── Lightbox ── */
+#svg-lightbox { display: none; position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; background: rgba(0,0,0,0.85); z-index: 9999; justify-content: center; align-items: center; cursor: zoom-out; }
+#svg-lightbox.show { display: flex; }
+#svg-lightbox svg { max-width: 95vw; max-height: 95vh; background: #fff; border-radius: 6px; padding: 16px; }
+#svg-lightbox .lb-close { position: fixed; top: 16px; right: 24px; color: #fff; font-size: 32px; cursor: pointer; z-index: 10000; user-select: none; }
+
+</style>
+<style>
+@media print {
+  @page { size: A4 landscape; margin: 1cm 1.5cm; }
+  html, body {
+    height: auto !important;
+    overflow: visible !important;
+    background: white !important;
+  }
+  .read-mode { display: block !important; height: auto !important; }
+  .page-container { display: block !important; max-width: 100% !important; }
+  #toc-sidebar { display: none !important; }
+  #main-content {
+    height: auto !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    outline: none !important;
+  }
+  #main-content > p:not(.num-item):not(.title-meta),
+  #main-content > table { margin-left: 0 !important; }
+
+  table, pre, .mermaid, svg { page-break-inside: avoid; }
+  h2, h3 { page-break-after: avoid; }
+  h1, h2 { page-break-before: auto; }
+
+  ::-webkit-scrollbar { display: none; }
+}
+@media screen {
+  html, body { height: 100%; overflow: hidden; }
+  ::-webkit-scrollbar { width: 14px; cursor: default; }
+  ::-webkit-scrollbar-track { background: #f0f0f0; border-radius: 7px; cursor: default; }
+  ::-webkit-scrollbar-thumb { background: #d5d5d5; border-radius: 7px; border: 3px solid #f0f0f0; cursor: default; }
+  ::-webkit-scrollbar-thumb:hover { background: #bbb; cursor: default; }
+}
+</style>
+</head>
+<body>
+
+<div class="read-mode">
+
+<div class="page-container">
+
+<div id="toc-sidebar">
+  <div class="sidebar-logo">
+    <div class="logo-icon">📊</div>
+    <div>
+      <div class="logo-word" id="sidebar-title">Sophgo 桌面产测工具使用手册</div>
+    </div>
+  </div>
+  <nav>
+    <a href="#s-一产品介绍">一、产品介绍</a>
+    <a href="#s-11-工具用途" class="toc-h3">1.1 工具用途</a>
+    <a href="#s-12-支持的硬件平台" class="toc-h3">1.2 支持的硬件平台</a>
+    <a href="#s-13-核心能力" class="toc-h3">1.3 核心能力</a>
+    <a href="#s-14-界面总览" class="toc-h3">1.4 界面总览</a>
+    <a href="#s-二测试资源与环境">二、测试资源与环境</a>
+    <a href="#s-21-硬件资源" class="toc-h3">2.1 硬件资源</a>
+    <a href="#s-22-软件资源" class="toc-h3">2.2 软件资源</a>
+    <a href="#s-23-运行环境" class="toc-h3">2.3 运行环境</a>
+    <a href="#s-三设备连接">三、设备连接</a>
+    <a href="#s-31-网口角色" class="toc-h3">3.1 网口角色</a>
+    <a href="#s-32-方案-a产线路由器组网推荐多台并发" class="toc-h3">3.2 方案 A：产线路由器组网（推荐，多台并发）</a>
+    <a href="#s-33-方案-beth1-直连单台调试" class="toc-h3">3.3 方案 B：eth1 直连（单台调试）</a>
+    <a href="#s-34-se13-phoenix-端子跳线" class="toc-h3">3.4 SE13 Phoenix 端子跳线</a>
+    <a href="#s-35-dut-端要求" class="toc-h3">3.5 DUT 端要求</a>
+    <a href="#s-四接口测试操作">四、接口测试操作</a>
+    <a href="#s-41-启动程序" class="toc-h3">4.1 启动程序</a>
+    <a href="#s-42-选择平台" class="toc-h3">4.2 选择平台</a>
+    <a href="#s-43-dts-配置第一步" class="toc-h3">4.3 DTS 配置（第一步）</a>
+    <a href="#s-44-扫描设备" class="toc-h3">4.4 扫描设备</a>
+    <a href="#s-45-选择测试项" class="toc-h3">4.5 选择测试项</a>
+    <a href="#s-46-开始测试" class="toc-h3">4.6 开始测试</a>
+    <a href="#s-47-执行视图" class="toc-h3">4.7 执行视图</a>
+    <a href="#s-48-人工确认项" class="toc-h3">4.8 人工确认项</a>
+    <a href="#s-49-完成弹窗" class="toc-h3">4.9 完成弹窗</a>
+    <a href="#s-410-结果判定" class="toc-h3">4.10 结果判定</a>
+    <a href="#s-五结果查询">五、结果查询</a>
+    <a href="#s-51-筛选" class="toc-h3">5.1 筛选</a>
+    <a href="#s-52-双击查看详情" class="toc-h3">5.2 双击查看详情</a>
+    <a href="#s-53-导出-csv" class="toc-h3">5.3 导出 CSV</a>
+    <a href="#s-54-数据库位置" class="toc-h3">5.4 数据库位置</a>
+    <a href="#s-六软件设置">六、软件设置</a>
+    <a href="#s-七配置文件">七、配置文件</a>
+    <a href="#s-71-测试项开关platformsconfigtestcaseconfigini" class="toc-h3">7.1 测试项开关（`platforms/&lt;平台&gt;/config/test_case_config.ini`）</a>
+    <a href="#s-72-脚本命令与哨兵platformsconfigscriptcmdcfgini" class="toc-h3">7.2 脚本命令与哨兵（`platforms/&lt;平台&gt;/config/script_cmd_cfg.ini`）</a>
+    <a href="#s-73-dts-目录platformsconfigdtscatalogini" class="toc-h3">7.3 DTS 目录（`platforms/&lt;平台&gt;/config/dts_catalog.ini`）</a>
+    <a href="#s-74-se13-网络脚本说明" class="toc-h3">7.4 SE13 网络脚本说明</a>
+    <a href="#s-75-se13-硬件策略" class="toc-h3">7.5 SE13 硬件策略</a>
+    <a href="#s-八常见问题">八、常见问题</a>
+    <a href="#s-九windows-打包">九、Windows 打包</a>
+    <a href="#s-91-环境" class="toc-h3">9.1 环境</a>
+    <a href="#s-92-步骤" class="toc-h3">9.2 步骤</a>
+    <a href="#s-93-产物" class="toc-h3">9.3 产物</a>
+    <a href="#s-94-打包常见问题" class="toc-h3">9.4 打包常见问题</a>
+    <a href="#s-十版本历史">十、版本历史</a>
+    <a href="#s-十一参考资料">十一、参考资料</a>
+  </nav>
+  <div class="sidebar-footer">
+    <span id="sidebar-copyright">© <script>document.write(new Date().getFullYear())</script> <span id="sidebar-company">算能</span></span>
+  </div>
+</div>
+
+<div id="main-content" contenteditable="true">
+
+<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-11-30</span> | <span id="doc-version">v1.1.0</span></div></h1>
+<blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-11-30<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
+<hr>
+<h2 id="s-一产品介绍">一、产品介绍</h2>
+<h3 id="s-11-工具用途">1.1 工具用途</h3>
+<p>Sophgo 桌面产测工具用于 SE9 / SE13 系列产品的<strong>整机接口功能测试</strong>。工人在产线 PC 上双击 <code>product_test.exe</code>，程序通过 SSH 连接被测设备（DUT），自动上传测试脚本并执行，根据脚本输出的<strong>哨兵字符串</strong>判定结果，结果保存在本地 SQLite 数据库。</p>
+<h3 id="s-12-支持的硬件平台">1.2 支持的硬件平台</h3>
+<table>
+<tr><th>平台</th><th>芯片</th><th>测试脚本目录</th><th>说明</th></tr>
+<tr><td>SE9</td><td>BM1688 / CV186AH</td><td><code>platforms/SE9/scripts/</code></td><td>网口、USB、音频、HDMI、4G/5G/WiFi 等</td></tr>
+<tr><td>SE13</td><td>CV84X6</td><td><code>platforms/SE13/scripts/</code></td><td>网络、USB、SSD、eMMC、4G/WiFi、凤凰端子等</td></tr>
+</table>
+<h3 id="s-13-核心能力">1.3 核心能力</h3>
+<ul>
+<li><strong>DTS 配置</strong>：按平台选择 DTS 版本 / 芯片 / 内存容量，测试前自动比对并支持一键配置+重启。</li>
+<li><strong>接口测试</strong>：7 组测试项，自动脚本 + 人工确认，逐台并发执行。</li>
+<li><strong>结果查询</strong>：按平台/IP 筛选，双击查看每项耗时、输出与失败原因，支持 CSV 导出。</li>
+<li><strong>完全离线</strong>：不访问外网，仅需 PC 与 DUT 同网段。</li>
+</ul>
+<h3 id="s-14-界面总览">1.4 界面总览</h3>
+<div class="diagram">┌──────────────────────────────────────────────────────────────┐
+│ 平台: [SE9 ▾]                      [DTS配置] [编辑配置] [设置] │
+├──────────┬───────────────────────────────────────────────────┤
+│ 接口测试 │  IP 范围: [192.168.150.1] ~ [192.168.150.254]      │
+│ 结果查询 │  用户/密码/端口        [扫描设备]                  │
+│          │  ┌───────────────────────────────────────────────┐ │
+│          │  │ ☑ IP       芯片   DDR  固件  平台  当前DTS     │ │
+│          │  └───────────────────────────────────────────────┘ │
+│          │  ☑ 烧录  ☑ 基础检查  ☑ 外设自动  ...  [开始测试]   │
+│          │  ┌─────── DUT 日志 ───────┬────── 测试项结果 ─────┐ │
+│          │  │ 连接/执行日志           │ 测试项  结果  耗时    │ │
+│          │  └────────────────────────┴───────────────────────┘ │
+├──────────┴───────────────────────────────────────────────────┤
+│ 就绪                                                          │
+└──────────────────────────────────────────────────────────────┘</div>
+<hr>
+<h2 id="s-二测试资源与环境">二、测试资源与环境</h2>
+<h3 id="s-21-硬件资源">2.1 硬件资源</h3>
+<table>
+<tr><th>资源</th><th>数量</th><th>用途</th></tr>
+<tr><td>Windows PC</td><td>1 台</td><td>运行产测工具（4GB+ 内存、以太网口）</td></tr>
+<tr><td>产线路由器/交换机</td><td>1 台</td><td>DUT 与 PC 组网（<strong>不接外网</strong>）</td></tr>
+<tr><td>网线</td><td>N+1 根</td><td>N 台 DUT + PC</td></tr>
+<tr><td>HDMI 显示器 + 线</td><td>1 套</td><td>HDMI 接口测试（人工确认）</td></tr>
+<tr><td>U 盘（USB 3.0）</td><td>≥1 个</td><td>USB 存储测试（选中 usb_check 时必须有）</td></tr>
+<tr><td>3.5mm 耳麦</td><td>1 副</td><td>音频测试</td></tr>
+<tr><td>NVMe SSD</td><td>1 块</td><td>SSD 测试（选中 drive_check 时必须有，<strong>会被分区格式化</strong>）</td></tr>
+<tr><td>4G/5G Dongle</td><td>各 1 个</td><td>无线测试（选中时必须有）</td></tr>
+<tr><td>母对母杜邦线</td><td>≥3 根</td><td>SE13 Phoenix 端子跳线</td></tr>
+</table>
+<blockquote><strong>硬件策略</strong>：勾选了 4G / WiFi / SSD / U 盘测试时，对应硬件缺失判 <strong>FAIL</strong>（通常为接口未识别）；未勾选则不测试。</blockquote>
+<h3 id="s-22-软件资源">2.2 软件资源</h3>
+<table>
+<tr><th>资源</th><th>说明</th></tr>
+<tr><td><code>product_test.exe</code></td><td>主程序，双击运行</td></tr>
+<tr><td><code>platforms/</code></td><td>测试脚本与配置（exe 同目录）</td></tr>
+<tr><td><code>results.db</code></td><td>首次运行自动生成</td></tr>
+</table>
+<h3 id="s-23-运行环境">2.3 运行环境</h3>
+<ul>
+<li>Windows 10/11，无需安装 Python 或其它依赖（PyInstaller 已内置）。</li>
+<li><strong>完全离线</strong>：只需 PC 与 DUT 同网段，不需要互联网。</li>
+<li>首次运行会在 exe 同目录创建 <code>results.db</code>。</li>
+</ul>
+<hr>
+<h2 id="s-三设备连接">三、设备连接</h2>
+<h3 id="s-31-网口角色">3.1 网口角色</h3>
+<table>
+<tr><th>网口</th><th>角色</th><th>IP 方式</th><th>产测用途</th></tr>
+<tr><td><strong>eth1</strong></td><td>管理口</td><td><strong>固定 <code>192.168.150.1</code></strong></td><td>单台直连、脚本上传、网络测试对端 <code>192.168.150.223</code></td></tr>
+<tr><td><strong>eth0</strong></td><td>业务口</td><td>DHCP（路由器分配）</td><td>多设备并发、网络测试</td></tr>
+</table>
+<blockquote>每台 DUT 的 eth1 都是同一个固定 IP <code>192.168.150.1</code>，<strong>不可多台同时接同一交换机</strong>。</blockquote>
+<h3 id="s-32-方案-a产线路由器组网推荐多台并发">3.2 方案 A：产线路由器组网（推荐，多台并发）</h3>
+<div class="diagram">独立产线路由器（WAN 不接外网）
+  LAN1 ──→ DUT#1 eth0 (DHCP)
+  LAN2 ──→ DUT#2 eth0 (DHCP)
+  LANx ──→ Windows PC 网口</div>
+<ul>
+<li>扫描范围填路由器网段（如 <code>192.168.1.1~254</code>）。</li>
+<li>PC 可并发 SSH 多台 DUT。</li>
+</ul>
+<h3 id="s-33-方案-beth1-直连单台调试">3.3 方案 B：eth1 直连（单台调试）</h3>
+<div class="diagram">Windows PC (192.168.150.223) ──直连── DUT eth1 (192.168.150.1)</div>
+<ul>
+<li>扫描范围用默认 <code>192.168.150.1~192.168.150.254</code>。</li>
+<li>每次只能连一台 DUT。</li>
+</ul>
+<h3 id="s-34-se13-phoenix-端子跳线">3.4 SE13 Phoenix 端子跳线</h3>
+<p>测试前在 Phoenix 端子上插好跳线：</p>
+<div class="diagram">DO1 (Pin176) ──→ DI1 (Pin184)
+DO2 (Pin180) ──→ DI2 (Pin186)
+RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
+<blockquote>⚠️ <strong>RTC 电池测试前务必断开所有跳线</strong>，防止端子反向供电。</blockquote>
+<h3 id="s-35-dut-端要求">3.5 DUT 端要求</h3>
+<ul>
+<li>出厂系统已烧录，SSH 服务开启（默认 <code>linaro</code> / <code>linaro</code>）。</li>
+<li><code>/data/</code> 有 ≥ 500MB 可用空间（脚本上传目录）。</li>
+<li>eth1 已配置 <code>192.168.150.1</code>；eth0 接路由器时能获取 DHCP。</li>
+</ul>
+<hr>
+<h2 id="s-四接口测试操作">四、接口测试操作</h2>
+<h3 id="s-41-启动程序">4.1 启动程序</h3>
+<p>双击 <code>product_test.exe</code>，主界面有两个标签页：<strong>接口测试</strong>、<strong>结果查询</strong>。</p>
+<h3 id="s-42-选择平台">4.2 选择平台</h3>
+<p>顶部下拉框选择 <code>SE9</code> 或 <code>SE13</code>：</p>
+<ul>
+<li>切换平台会重建测试项列表（与 Web 版对齐的 7 组）。</li>
+<li>切换平台会清空扫描结果并提示「请重新扫描设备」。</li>
+<li>启动时恢复上次平台，<strong>不会</strong>弹 DTS 配置窗。</li>
+</ul>
+<h3 id="s-43-dts-配置第一步">4.3 DTS 配置（第一步）</h3>
+<p>DTS 类型决定 DUT 启动时使用哪份设备树，测试前必须先确认。</p>
+<h4 id="s-431-弹出时机">4.3.1 弹出时机</h4>
+<ul>
+<li><strong>切换平台</strong>时自动弹出（启动恢复平台不弹）。</li>
+<li>右上角 <strong>「DTS配置」</strong> 按钮可随时重开，无需重启软件。</li>
+</ul>
+<h4 id="s-432-弹窗结构">4.3.2 弹窗结构</h4>
+<ul>
+<li><strong>SE9（三栏）</strong>：DTS 版本组 → 芯片类型（<code>bm1688</code> / <code>cv186ah</code>）→ 内存大小。</li>
+<li><strong>SE13（两栏）</strong>：DTS 版本组 → 内存大小（只有 <code>cv84x6</code> 单芯片，不显示芯片栏）。</li>
+</ul>
+<div class="diagram">SE13 示例：
+┌── DTS 配置 — SE13 ────────────────────────────┐
+│ 选择 DTS 版本          │ 选择内存大小          │
+│  wevb                  │  ○ 8G                 │
+│  se13v1      ←选中     │  ● 16G                │
+│  sm13v1                │  ○ 24G                │
+│                        │  ○ 32G / 64G          │
+├───────────────────────────────────────────────┤
+│ 目标 DTS：cv84x6_se13v1_16G                   │
+│                            [取消]  [确定]     │
+└───────────────────────────────────────────────┘</div>
+<blockquote>必须先选左侧版本，右侧才会启用；目标按平台分别保存在本地设置中。</blockquote>
+<h4 id="s-433-扫描时的当前-dts">4.3.3 扫描时的当前 DTS</h4>
+<p>设备列表新增 <strong>「当前DTS」</strong> 列：</p>
+<ul>
+<li>与目标一致：正常显示。</li>
+<li>与目标不一致：整行<strong>标红</strong>。</li>
+<li>无法读取：显示 <code>?</code>，不标红。</li>
+</ul>
+<h4 id="s-434-开始测试前的比对">4.3.4 开始测试前的比对</h4>
+<p>点击「开始测试」时，程序逐台比对：</p>
+<table>
+<tr><th>情况</th><th>提示</th><th>后续</th></tr>
+<tr><td>全部一致</td><td>「DTS 正常，可直接测试」</td><td>点击确定后开始测试</td></tr>
+<tr><td>部分无法读取</td><td>「N 台设备无法读取 DTS，已跳过比对，可直接测试」</td><td>继续测试</td></tr>
+<tr><td>存在不一致</td><td>三选一弹窗（见下）</td><td>由操作员选择</td></tr>
+</table>
+<p><strong>不一致三选一</strong>：</p>
+<ul>
+<li><strong>配置并重启</strong>：逐台写入目标 DTS → 校验 → 重启。本轮<strong>不会</strong>开始测试；弹窗提示「请等待约 <strong>30 秒</strong>后重新扫描并连接设备，再进行测试」。</li>
+<li><strong>忽略并继续</strong>：状态栏留痕，按现状继续测试（DDR 检查可能失败）。</li>
+<li><strong>取消</strong>：中止本次测试。</li>
+</ul>
+<blockquote><strong>安全规则</strong>：写入前会校验「设备实际芯片 == 目标芯片」且「目标类型存在于设备 <code>dts_tool</code> 清单」；芯片未知或类型不存在时<strong>拒绝写入</strong>，避免写错 DTS 导致板子起不来。</blockquote>
+<h3 id="s-44-扫描设备">4.4 扫描设备</h3>
+<ol>
+<li>确认 IP 范围（默认 <code>192.168.150.1 ~ 192.168.150.254</code>；接路由器时改成路由器网段）。</li>
+<li>确认 SSH 用户名 / 密码（默认 <code>linaro</code> / <code>linaro</code>）与端口（22）。</li>
+<li>点击「扫描设备」。</li>
+</ol>
+<p>程序并发检测在线 DUT，并读取芯片、DDR、固件、平台、当前 DTS。</p>
+<div class="diagram">发现设备 (2 台)
+┌────┬──────────────┬──────────┬──────┬──────┬──────────┬──────────────────┐
+│ ☑  │ IP           │ 芯片     │ DDR  │ 平台 │ 当前DTS  │ 备注             │
+├────┼──────────────┼──────────┼──────┼──────┼──────────┼──────────────────┤
+│ ☑  │ 192.168.150.1│ cv84x6   │ 16GB │ SE13 │ se13v1_16G│                  │
+│ ☑  │ 192.168.1.101│ bm1688   │ 16GB │ SE9  │ se9v1_16G │                  │
+└────┴──────────────┴──────────┴──────┴──────┴──────────┴──────────────────┘</div>
+<p>勾选要测试的 DUT。</p>
+<h3 id="s-45-选择测试项">4.5 选择测试项</h3>
+<p>按分组勾选/取消（与 Web 版一致）：</p>
+<table>
+<tr><th>分组</th><th>测试项</th></tr>
+<tr><td>烧录</td><td>烧录 eMMC / OEM / 主板 SN / 设备 SN / SN / MAC / 接口标志</td></tr>
+<tr><td>基础检查</td><td>芯片型号 / DDR 容量 / 固件版本 / eMMC 分区</td></tr>
+<tr><td>外设自动检查</td><td>Phoenix / 音频 / USB</td></tr>
+<tr><td>外设人工检查</td><td>LED / HDMI / 电源键 / 复位键 / RTC 电池</td></tr>
+<tr><td>网络检查</td><td>以太网 / 4G / 5G / WiFi / 蓝牙</td></tr>
+<tr><td>存储/文件</td><td>硬盘（SSD）/ 上传测试文件 / 清理测试文件</td></tr>
+<tr><td>凤凰端子IO测试</td><td>RS232 / RS485 / GPIO / CAN</td></tr>
+</table>
+<ul>
+<li><strong>全选 / 取消全选</strong>：工具栏按钮。</li>
+<li><strong>写入OEM</strong>：SE13 默认关闭（OEM/SN/MAC 由 <code>burn_oem</code> 统一写入，需 profile 参数，桌面端暂未接入）；SE9 首次测试或更换 eMMC 后勾选。</li>
+<li>勾选「写入OEM」且已配置 DTS 时会提示：<code>burn_oem</code> 与 <code>dts_tool</code> 写同一地址，可能覆盖 DTS。</li>
+</ul>
+<h3 id="s-46-开始测试">4.6 开始测试</h3>
+<p>点击「开始测试」后自动：</p>
+<pre><code>SSH 连接 → 上传测试文件（始终最先） → 烧录 → 自动测试
+        → 人工确认 → 接口标志 → 清理测试文件（始终最后） → 结果入库</code></pre>
+<blockquote>上传固定最先、清理固定最后，与勾选顺序无关，保证全新 DUT 上脚本类测试项执行时 <code>/data/<platform>_test_files</code> 已就绪。</blockquote>
+<h3 id="s-47-执行视图">4.7 执行视图</h3>
+<ul>
+<li>每台 DUT 一个区域：<strong>左侧日志 / 右侧测试项结果</strong>，上方进度条。</li>
+<li>结果列颜色：PASS 绿、FAIL 红（悬停显示失败原因）、SKIP 灰。</li>
+<li>支持多台 DUT 并发执行。</li>
+</ul>
+<div class="diagram">DUT 192.168.150.1   ████████░░░░  67%  8/12
+┌──────────── 日志 ────────────┬──────── 测试项结果 ────────┐
+│ SSH 连接成功                 │ 测试项          结果  耗时  │
+│ 开始上传测试文件...           │ upload_test_files PASS 2.1s │
+│ 执行 [eth_check]...          │ chip_type_check   PASS 0.3s │
+│                              │ eth_check         FAIL 10.1s│
+└──────────────────────────────┴────────────────────────────┘</div>
+<h3 id="s-48-人工确认项">4.8 人工确认项</h3>
+<p>LED / HDMI / 电源键 / 复位键 / RTC 电池等执行时弹窗：</p>
+<div class="diagram">┌─────────────────────────────────┐
+│ LED指示灯检查                    │
+│ 请检查：LED指示灯检查 是否正常?   │
+│        [ 是 ]  [ 否 ]  [ 跳过 ]  │
+└─────────────────────────────────┘</div>
+<ul>
+<li><strong>是</strong> → PASS</li>
+<li><strong>否</strong> → FAIL</li>
+<li><strong>跳过</strong> → SKIP</li>
+</ul>
+<h3 id="s-49-完成弹窗">4.9 完成弹窗</h3>
+<p>整批 DUT 全部结束后弹窗：</p>
+<ul>
+<li>全部通过：<strong>「接口测试完成，全部通过」</strong>（绿色信息框）。</li>
+<li>有失败：<strong>「接口测试完成，失败项：」</strong> + 每台 IP 与失败项标签（红色警告框）。</li>
+</ul>
+<h3 id="s-410-结果判定">4.10 结果判定</h3>
+<table>
+<tr><th>图标</th><th>含义</th></tr>
+<tr><td>✅ PASS</td><td>通过（绿色）</td></tr>
+<tr><td>❌ FAIL</td><td>失败（红色，带原因）</td></tr>
+<tr><td>− SKIP</td><td>跳过（灰色）</td></tr>
+<tr><td>🏁 全部通过</td><td>完成弹窗提示</td></tr>
+<tr><td>⚠️ 有失败</td><td>完成弹窗列出失败项</td></tr>
+</table>
+<hr>
+<h2 id="s-五结果查询">五、结果查询</h2>
+<h3 id="s-51-筛选">5.1 筛选</h3>
+<ul>
+<li><strong>平台</strong>：全部 / SE9 / SE13。</li>
+<li><strong>IP</strong>：按 DUT IP 过滤。</li>
+<li><strong>刷新 / 导出</strong>。</li>
+</ul>
+<h3 id="s-52-双击查看详情">5.2 双击查看详情</h3>
+<p>双击记录打开详情窗口：</p>
+<ul>
+<li>顶部：平台、IP、SN、芯片、状态、通过/失败数。</li>
+<li>明细：每项结果、耗时、输出摘要、<strong>失败原因</strong>。</li>
+<li>颜色：PASS 绿 / FAIL 红 / SKIP 灰；失败原因红字显示。</li>
+</ul>
+<h3 id="s-53-导出-csv">5.3 导出 CSV</h3>
+<p>选中一条记录 → 点击「导出」→ 选择保存路径。</p>
+<h3 id="s-54-数据库位置">5.4 数据库位置</h3>
+<p><code><exe 同目录>/results.db</code>（SQLite）。表：<code>test_runs</code>、<code>test_results</code>、<code>app_settings</code>。</p>
+<hr>
+<h2 id="s-六软件设置">六、软件设置</h2>
+<table>
+<tr><th>设置项</th><th>默认值</th><th>说明</th></tr>
+<tr><td>SSH 用户名</td><td>linaro</td><td>DUT 登录名</td></tr>
+<tr><td>SSH 密码</td><td>linaro</td><td>DUT 登录密码</td></tr>
+<tr><td>SSH 端口</td><td>22</td><td></td></tr>
+<tr><td>默认平台</td><td>上次选择</td><td>启动时恢复</td></tr>
+<tr><td>IP 扫描范围</td><td><code>192.168.150.1~254</code></td><td>eth1 管理网段；接路由器时改网段</td></tr>
+</table>
+<hr>
+<h2 id="s-七配置文件">七、配置文件</h2>
+<h3 id="s-71-测试项开关platformsconfigtestcaseconfigini">7.1 测试项开关（<code>platforms/<平台>/config/test_case_config.ini</code>）</h3>
+<pre><code>[SE13_interface_test]
+eth_check = 1       ; 1=启用, 0=禁用
+drive_check = 1     ; SSD 测试（会分区格式化空盘）</code></pre>
+<h3 id="s-72-脚本命令与哨兵platformsconfigscriptcmdcfgini">7.2 脚本命令与哨兵（<code>platforms/<平台>/config/script_cmd_cfg.ini</code>）</h3>
+<pre><code>[ETH]
+exec_cmd = "./test_network.sh"
+pass_flag = QA_PASS_NETWORK
+fail_flag = QA_FAIL_NETWORK
+case_timeout = 120</code></pre>
+<h3 id="s-73-dts-目录platformsconfigdtscatalogini">7.3 DTS 目录（<code>platforms/<平台>/config/dts_catalog.ini</code>）</h3>
+<pre><code>[se13v1]
+cv84x6 = 8G,16G,24G,32G,64G</code></pre>
+<blockquote>目录只用于弹窗展示；写盘前以设备 <code>dts_tool</code> 的实际清单为准。</blockquote>
+<h3 id="s-74-se13-网络脚本说明">7.4 SE13 网络脚本说明</h3>
+<ul>
+<li><strong>eth1</strong>：只读，不修改 IP；链路 + 速率 + ping PC <code>192.168.150.223</code>。</li>
+<li><strong>eth0</strong>：先 <code>ip link set up</code>；已有 IP 直接用；否则 DHCP；仍无则临时静态 IP（默认 <code>192.168.1.100/24</code>，可用 <code>--eth0-ip</code> 覆盖）；有对端/网关则 ping，无对端只校验链路+速率；退出时删除临时 IP。</li>
+<li>网络测试脚本通过 <code>--pc-ip</code> / <code>--eth0-ip</code> / <code>--eth0-peer</code> / <code>--eth0-gw</code> 调整参数。</li>
+</ul>
+<h3 id="s-75-se13-硬件策略">7.5 SE13 硬件策略</h3>
+<ul>
+<li><strong>选中</strong>的 4G / WiFi / SSD / U 盘测试，硬件缺失 → FAIL。</li>
+<li>空 NVMe SSD → 自动分区 + <code>mkfs.ext4</code>（<strong>数据会被清空</strong>），随后挂载读写测试。</li>
+</ul>
+<hr>
+<h2 id="s-八常见问题">八、常见问题</h2>
+<table>
+<tr><th>现象</th><th>可能原因</th><th>解决</th></tr>
+<tr><td>扫描不到设备</td><td>IP 段不对 / eth1 未连</td><td>确认默认 <code>192.168.150.x</code> 或改路由器网段</td></tr>
+<tr><td>多台同时连不通</td><td>多台 eth1 同 IP 冲突</td><td>改用 eth0 接路由器并发</td></tr>
+<tr><td>SSH 连接失败</td><td>用户名/密码错误、sshd 未起</td><td>确认 <code>linaro/linaro</code>、22 端口</td></tr>
+<tr><td>上传失败</td><td><code>/data/</code> 空间不足</td><td><code>df -h</code>，清理 <code>/data/</code></td></tr>
+<tr><td>提示「DTS 正常，可直接测试」</td><td>当前 DTS 与目标一致</td><td>直接点确定开始测试</td></tr>
+<tr><td>提示 DTS 不一致</td><td>来料 DTS 与目标不同</td><td>选「配置并重启」，等待 30 秒后重新扫描</td></tr>
+<tr><td>配置 DTS 失败「芯片不符」</td><td>目标芯片与设备实际芯片不同</td><td>按设备芯片重新选择目标；混批分两次配置</td></tr>
+<tr><td>配置 DTS 失败「当前镜像不支持」</td><td>目标类型不在设备 <code>multi.its</code></td><td>核对设备镜像或改选类型</td></tr>
+<tr><td>重启后扫描不到</td><td>eth0 DHCP 变了 IP</td><td>用 eth1 固定 IP 扫描，或重新扫描网段</td></tr>
+<tr><td>RS232 失败</td><td>TX↔RX 跳线松动</td><td>重插 Pin182↔Pin178</td></tr>
+<tr><td>RS485 失败</td><td>半双工需双板/对端</td><td>接第二块板或对端设备</td></tr>
+<tr><td>GPIO 失败</td><td>DO→DI 跳线未接</td><td>确认 DO1→DI1、DO2→DI2</td></tr>
+<tr><td>CAN 失败</td><td>缺终端电阻</td><td>加 120Ω 或双板对测</td></tr>
+<tr><td>4G/WiFi/SSD/U 盘 FAIL</td><td>硬件未插或接口未识别</td><td>插好硬件；确认未被系统识别</td></tr>
+<tr><td>SSD 测试后数据丢失</td><td>空盘自动分区格式化</td><td>测试前确认盘内无重要数据</td></tr>
+<tr><td>HDMI 无显示</td><td>线/显示器问题</td><td>换线、确认显示器输入源</td></tr>
+<tr><td>打包 warning <code>EndUpdateResourceW 拒绝访问</code></td><td>Defender/OneDrive 占用 exe</td><td>加排除项或换本地纯英文路径重打</td></tr>
+</table>
+<hr>
+<h2 id="s-九windows-打包">九、Windows 打包</h2>
+<blockquote>PyInstaller 不支持跨平台，必须在 Windows 上打包。</blockquote>
+<h3 id="s-91-环境">9.1 环境</h3>
+<ol>
+<li>安装 Python 3.8+（推荐 3.10），勾选 <strong>Add Python to PATH</strong>。</li>
+<li><code>python --version</code>、<code>pip --version</code> 验证。</li>
+</ol>
+<h3 id="s-92-步骤">9.2 步骤</h3>
+<pre><code>cd &lt;desktop 目录&gt;
+pip install -r requirements.txt
+pyinstaller build\product_test.spec --clean -y</code></pre>
+<h3 id="s-93-产物">9.3 产物</h3>
+<div class="diagram">dist\
+├── product_test.exe      ← 双击运行
+└── platforms\            ← 自动复制
+    ├── SE9\...
+    └── SE13\...</div>
+<p>把整个 <code>dist\</code> 复制到产线 PC 即可。</p>
+<h3 id="s-94-打包常见问题">9.4 打包常见问题</h3>
+<table>
+<tr><th>现象</th><th>原因</th><th>解决</th></tr>
+<tr><td><code>paramiko not found</code></td><td>未装依赖</td><td><code>pip install -r requirements.txt</code></td></tr>
+<tr><td><code>PyQt5 import error</code></td><td>PyQt5 安装不完整</td><td><code>pip install PyQt5 --force-reinstall</code></td></tr>
+<tr><td>exe 闪退</td><td>缺依赖/异常</td><td>临时 <code>console=True</code> 重新打包看日志</td></tr>
+<tr><td>缺少 <code>platforms\</code></td><td>exe 不在 dist 根目录</td><td>确认 exe 与 <code>platforms\</code> 同级</td></tr>
+<tr><td><code>EndUpdateResourceW 拒绝访问</code></td><td>文件被 Defender/OneDrive 锁</td><td>加排除项 / 换本地纯英文路径 / 关闭占用进程</td></tr>
+<tr><td>exe 体积 ~80MB</td><td>PyQt5 自带 Qt</td><td>正常</td></tr>
+</table>
+<hr>
+<h2 id="s-十版本历史">十、版本历史</h2>
+<table>
+<tr><th>版本</th><th>日期</th><th>说明</th></tr>
+<tr><td>v1.0.0</td><td>2026-11</td><td>初版：SE9/SE13 接口测试、结果查询</td></tr>
+<tr><td>v1.1.0</td><td>2026-11-30</td><td>DTS 配置与比对、SE13 对齐 Web、离线加固、结果失败原因/颜色、执行左右布局、完成弹窗</td></tr>
+</table>
+<hr>
+<h2 id="s-十一参考资料">十一、参考资料</h2>
+<table>
+<tr><th>文档</th><th>说明</th></tr>
+<tr><td><code>README.md</code></td><td>开发/部署说明（含详细配置与打包）</td></tr>
+<tr><td><code>gerrit_version.md</code></td><td>本次变更记录（REQ、改动、测试证据、回滚）</td></tr>
+<tr><td>SE13 产品用户指导手册</td><td>硬件规格与接口定义</td></tr>
+<tr><td>Web 产测平台操作指导</td><td>Web 端操作流程（本手册结构参考）</td></tr>
+</table>
+
+<div class="footer">Sophgo 桌面产测工具使用手册</div>
+
+</div>
+</div>
+</div>
+
+<div id="svg-lightbox"><div class="lb-close" onclick="document.getElementById('svg-lightbox').classList.remove('show')">&times;</div></div>
+
+<script>
+// ── 目录滚动高亮（scroll 驱动 + IntersectionObserver 加速）──
+(function() {
+  window.addEventListener('DOMContentLoaded', function() {
+    var tocLinks = document.querySelectorAll('#toc-sidebar nav a[href^="#"]');
+    if (tocLinks.length === 0) return;
+    var sections = [];
+    tocLinks.forEach(function(link) {
+      var e = document.getElementById(link.getAttribute('href').substring(1));
+      if (e) sections.push({id:e.id, el:e, link:link});
+    });
+    if (sections.length === 0) return;
+    var activeId = null;
+    var clickLock = false, lockTimer = null;
+    function computeActive() {
+      var aboveTop = [], inView = [];
+      var vh = window.innerHeight;
+      sections.forEach(function(s) {
+        var r = s.el.getBoundingClientRect();
+        if (r.top <= 0) aboveTop.push(s);
+        if (r.top < vh && r.bottom > 0) inView.push(s);
+      });
+      if (aboveTop.length > 0) return aboveTop[aboveTop.length - 1];
+      if (inView.length > 0) return inView[0];
+      return sections[0];
+    }
+    function setActive(id) {
+      if (id === activeId) return;
+      activeId = id;
+      tocLinks.forEach(function(l) { l.classList.remove('active'); });
+      var link = document.querySelector('#toc-sidebar nav a[href="#' + id + '"]');
+      if (link) { link.classList.add('active'); link.scrollIntoView({block:'nearest',behavior:'instant'}); }
+    }
+    function update() {
+      if (clickLock) return;
+      var s = computeActive();
+      if (s) setActive(s.el.id);
+    }
+    tocLinks.forEach(function(link) {
+      link.addEventListener('click', function(e) {
+        e.preventDefault();
+        var target = document.getElementById(link.getAttribute('href').substring(1));
+        if (target) {
+          activeId = target.id;
+          tocLinks.forEach(function(l) { l.classList.remove('active'); });
+          link.classList.add('active');
+          link.scrollIntoView({block:'nearest',behavior:'instant'});
+          target.scrollIntoView({behavior:'instant',block:'start'});
+          clickLock = true;
+          clearTimeout(lockTimer);
+          lockTimer = setTimeout(function() { clickLock = false; }, 300);
+        }
+      });
+    });
+    var scrollContainer = document.getElementById('main-content') || window;
+    var raf = null;
+    scrollContainer.addEventListener('scroll', function() {
+      if (clickLock || raf) return;
+      raf = requestAnimationFrame(function() { raf = null; update(); });
+    }, {passive:true});
+    var tocNav = document.querySelector('#toc-sidebar nav');
+    if (tocNav) tocNav.addEventListener('wheel', function(e) {
+      var atTop = tocNav.scrollTop <= 0;
+      var atBottom = tocNav.scrollTop + tocNav.clientHeight >= tocNav.scrollHeight - 1;
+      if ((e.deltaY > 0 && atBottom) || (e.deltaY < 0 && atTop)) e.preventDefault();
+    }, {passive:false});
+    update();
+  });
+})();
+</script>
+
+<script>
+// ── SVG Lightbox ──
+(function() {
+  document.addEventListener('click', function(e) {
+    var svg = e.target.closest('.svg-box svg, .mermaid-wrap svg');
+    if (!svg || e.target.closest('#svg-lightbox')) return;
+    var lb = document.getElementById('svg-lightbox');
+    lb.innerHTML = '<div class="lb-close">&times;</div>';
+    lb.appendChild(svg.cloneNode(true));
+    lb.classList.add('show');
+  });
+  document.getElementById('svg-lightbox').addEventListener('click', function() {
+    this.classList.remove('show');
+  });
+})();
+
+// ── Ctrl+S save ──
+document.addEventListener('keydown', function(e) {
+  if ((e.ctrlKey || e.metaKey) && e.key === 's') {
+    e.preventDefault();
+    var clone = document.documentElement.cloneNode(true);
+    clone.querySelectorAll('[contenteditable]').forEach(function(el) {
+      el.removeAttribute('contenteditable');
+    });
+    clone.querySelectorAll('#svg-lightbox, #fmt-bar').forEach(function(el) {
+      el.remove();
+    });
+    var html = '<!DOCTYPE html>\n' + clone.outerHTML;
+    var blob = new Blob([html], {type: 'text/html;charset=utf-8'});
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    var dlTitle = document.getElementById('doc-title');
+    var dlVer = document.getElementById('doc-version');
+    var dlName = (dlTitle ? dlTitle.textContent.trim() : 'document');
+    if (dlVer) { var v = dlVer.textContent.trim(); if (v && v !== '[版本号]') dlName += '-' + v; }
+    a.download = dlName.replace(/[^a-zA-Z0-9一-鿿._-]/g, '_') + '.html';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+});
+
+// ── 格式栏（高亮 / 取消）──
+(function() {
+  var style = document.createElement('style');
+  style.textContent = '.hl{background:#fff3a8;color:#c0392b;font-size:110%;font-weight:700}#fmt-bar button{border:none;background:none;font-size:14px;padding:3px 8px;cursor:default;border-radius:3px}#fmt-bar button:hover{background:#eee}';
+  document.head.appendChild(style);
+  var bar = document.createElement('div');
+  bar.id = 'fmt-bar';
+  bar.innerHTML = '<button id="hl-btn">高亮</button><button id="hl-cancel">取消</button>';
+  bar.style.cssText = 'position:fixed;display:none;background:#fff;border:1px solid #ccc;border-radius:6px;padding:4px 6px;box-shadow:0 2px 8px rgba(0,0,0,.15);z-index:9999;gap:4px;';
+  document.body.appendChild(bar);
+  document.addEventListener('mousedown', function(e) { if (!bar.contains(e.target)) bar.style.display = 'none'; });
+  bar.addEventListener('mousedown', function(e) { e.preventDefault(); });
+  var savedRange = null;
+  document.addEventListener('selectionchange', function() {
+    var s = window.getSelection();
+    if (!s || s.isCollapsed) { bar.style.display = 'none'; savedRange = null; return; }
+    savedRange = s.getRangeAt(0).cloneRange();
+    var r = s.getRangeAt(0).getBoundingClientRect();
+    bar.style.display = 'flex';
+    bar.style.left = (r.left + r.width / 2 - 40) + 'px';
+    bar.style.top = (r.top - 36) + 'px';
+  });
+  document.getElementById('hl-btn').addEventListener('click', function() {
+    if (!savedRange) return;
+    var span = document.createElement('span');
+    span.className = 'hl';
+    span.appendChild(savedRange.extractContents());
+    savedRange.insertNode(span);
+    window.getSelection().removeAllRanges();
+    bar.style.display = 'none';
+  });
+  document.getElementById('hl-cancel').addEventListener('click', function() {
+    if (!savedRange) return;
+    var node = savedRange.commonAncestorContainer;
+    var el = node.nodeType === 1 ? node : node.parentElement;
+    var hl = el.closest('.hl');
+    if (hl) { hl.replaceWith(...hl.childNodes); }
+    bar.style.display = 'none';
+  });
+})();
+</script>
+
+
+
+</body>
+</html>

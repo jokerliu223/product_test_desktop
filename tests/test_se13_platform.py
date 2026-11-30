@@ -19,7 +19,7 @@ SE13_CONFIG = os.path.join(PLATFORMS, "SE13", "config")
 # 由脚本执行、必须真实输出配置哨兵的 case（否则执行器永远判 timeout/fail）
 SENTINEL_CASES = ["rs232_check", "rs485_check", "eth_check", "usb_check",
                   "emmc_check", "drive_check", "ssd_check", "4g_check",
-                  "wifi_check"]
+                  "wifi_check", "audio_check"]
 
 
 def _emits_flag(text: str, flag: str) -> bool:
@@ -48,6 +48,8 @@ ENABLED_SCRIPTS = [
     "check_emmc.sh",
     "test_4g_modem.sh",
     "test_wifi.sh",
+    "check_audio_all.sh",
+    "check_audio_loopback.sh",
 ]
 
 
@@ -73,6 +75,12 @@ class TestSe13Platform(unittest.TestCase):
                   encoding="utf-8") as fh:
             text = fh.read()
         self.assertIn("QA_PASS_NETWORK", text)
+
+    def test_audio_reference_wav_exists(self):
+        ref = os.path.join(SCRIPTS, "audio_test", "ref",
+                           "promise_16k_32bit_8ch_12s.wav")
+        self.assertTrue(os.path.exists(ref), ref)
+        self.assertGreater(os.path.getsize(ref), 1024 * 1024)
 
 
 class TestSe13SentinelFlags(unittest.TestCase):
@@ -107,6 +115,7 @@ class TestSe13SentinelFlags(unittest.TestCase):
         "ssd_check": "test_ssd.sh",
         "4g_check": "test_4g_modem.sh",
         "wifi_check": "test_wifi.sh",
+        "audio_check": "check_audio_all.sh",
     }
 
     def test_key_interface_flags_present(self):

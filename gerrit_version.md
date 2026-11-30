@@ -52,7 +52,7 @@
   - `ddr_size_check` 增加「实际 DDR vs `DTS_TYPE` 容量」比对，`emmc_64G` 等非 DDR 容量判 SKIP；
   - `upload_test_files` 前置、`remove_test_files` 后置；
   - SE13 跳过 `burn_sn` / `burn_mac`（由 `burn_oem` 统一写入）。
-- `platforms/SE13/`：接口脚本 19 个（内联公共库、自动 sudo，无 `lib/` 依赖）；`script_cmd_cfg.ini` 与 `[SE13_interface_test]` 对齐 Web。
+- `platforms/SE13/`：接口脚本 21 个（内联公共库、自动 sudo，无 `lib/` 依赖）；`[AUDIO]` 使用 `check_audio_all.sh`（case_a+case_b）+ `audio_test/ref/promise_16k_32bit_8ch_12s.wav`，SE13 真机实测 membership 1.000；`script_cmd_cfg.ini` 与 `[SE13_interface_test]` 对齐 Web。
 - 删除全部性能/压测脚本与 `test_common.sh`，只保留接口测试。
 
 ### 3. 离线与清理
@@ -98,7 +98,6 @@
 ## 四、已知限制
 
 1. SE13 `burn_oem` 需要 `<name> <value>` 参数，桌面版暂无 profile 选择；`burn_oem` 默认关闭。
-2. `[AUDIO]` 指向的 `test_audio.sh` 在快照中不存在；`audio_check` 默认 0。
 3. 空 SSD 自动分区使用 MBR 风格 fdisk 交互；GPT 标签空盘可能提示不同，需真机确认。
 4. DTS 写入/重启路径仅通过 mock 与真机只读验证，正式发布前建议在牺牲板上执行一次完整写入。
 5. `pass_flag = 0x00000` 为 Web 原配置的宽松子串匹配（SE9/SE13 芯片检查）。

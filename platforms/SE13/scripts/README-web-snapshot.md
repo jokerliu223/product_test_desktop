@@ -31,6 +31,9 @@ ff47f8920e80bb74e4aa5218290ca577  test_rtc.sh
 322ed5cfcfc314b1fb632887aa8065b3  test_usb_flash.sh
 12a1149ae3754848de34149d33f69eb1  test_usb.sh
 08fc87b6fba80ad2e5c27a242a47108d  test_wifi.sh
+40da05e61f6e6da3bd7af21cb683ca26  check_audio_all.sh
+65ae4b2fc28c3440b46c9971769add46  check_audio_loopback.sh
+ada8eaf191ba94018a1417bf0c1e94bd  audio_test/ref/promise_16k_32bit_8ch_12s.wav
 ```
 
 ## 本地适配说明
@@ -39,6 +42,8 @@ ff47f8920e80bb74e4aa5218290ca577  test_rtc.sh
 
 `test_network.sh`、`test_rs232.sh`、`test_rs485.sh`、`test_ssd.sh`、
 `test_4g_modem.sh`、`test_wifi.sh`、`test_usb.sh`、`check_emmc.sh`
+
+音频脚本 `check_audio_all.sh` / `check_audio_loopback.sh` 与 8ch 参考音频来自 Web 端 2026-11-30 更新，未做本地修改。
 
 ## 测试语义（重要）
 
@@ -72,6 +77,6 @@ grep -nE "rm -rf|mkfs|dd if=|reboot|shutdown|:>|> */dev/" platforms/SE13/scripts
 
 ## 已知不一致（保留原样）
 
-- `script_cmd_cfg.ini` 的 `[AUDIO]` 段引用 `./test_audio.sh`，但脚本目录中不存在该文件。对应 `audio_check = 0`，默认不执行，按原样保留，未做改动。
+- `[AUDIO]` 已由 Web 端 2026-11-30 更新为 `./check_audio_all.sh`（case_a+case_b），参考音频 `audio_test/ref/promise_16k_32bit_8ch_12s.wav` 一并落盘；桌面端 `audio_check = 1`。
 - `[SN]`/`[MAC]` 段同样指向 `./burn_oem.sh`（原始配置如此）；桌面端 `SE13_SKIP_CASES` 会在 SE13 上跳过 `burn_sn`/`burn_mac`，故不受影响。
 - 所有接口脚本已将公共函数内联，不再 `source ../lib/test_common.sh`，目录自包含。
