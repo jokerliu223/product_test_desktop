@@ -1,0 +1,525 @@
+"""测试执行引擎 — QThread 版
+
+从 GitHub product_test backend/services/test_executor.py 重构。
+改动：去掉 asyncio，改用 QThread；每 DUT 一线程独立执行。
+"""
+import re
+import threading
+from pathlib import Path
+from typing import Dict, List, Optional
+
+from PyQt5.QtCore import QThread, QObject, pyqtSignal
+
+from .ssh_client import SSHClient
+from .script_runner import ScriptRunner
+from .config_service import ConfigService
+from .dts_catalog import DtsCatalog
+from .result_store import ResultStore
+
+
+INTERACTIVE_CASES = {
+    "led_check", "hdmi_check", "power_key_check", "reset_key_check",
+    "rtc_cell_check",
+}
+BURN_CASES_REQUIRING_INPUT = {"burn_board_sn", "burn_device_sn", "burn_mac"}
+
+# SE13 的 SN/MAC 由 burn_oem 统一写入，Web 端同样跳过这两个独立烧录项
+SE13_SKIP_CASES = {"burn_sn", "burn_mac"}
+
+# show_ddr 输出里的实际容量，如 "SIZE : 32 GB" / "SIZE : 16384 MB"
+_DDR_SIZE_RE = re.compile(r"SIZE\s*:\s*(\d+)\s*(MB|GB)", re.IGNORECASE)
+# OEMconfig.ini 里的 DTS 类型行
+_DTS_TYPE_RE = re.compile(r"DTS_TYPE\s*=\s*(\S+)")
+# 类型串第三段的 DDR 容量，如 16G；必须是纯容量，emmc / emmc_64G 都不是 DDR 容量
+_DTS_SIZE_RE = re.compile(r"^(\d+)G$", re.IGNORECASE)
+
+
+def parse_ddr_actual_gb(show_ddr_output: str) -> Optional[int]:
+    """从 show_ddr 输出解析实际 DDR 容量（GB）；解析不到返回 None"""
+    m = _DDR_SIZE_RE.search(show_ddr_output or "")
+    if not m:
+        return None
+    size = int(m.group(1))
+    if m.group(2).upper() == "MB":
+        size //= 1024
+    return size
+
+
+def parse_ddr_expected_gb(oemconfig_text: str) -> Optional[int]:
+    """从 OEMconfig.ini 的 DTS_TYPE 解析 DDR 期望容量（GB）
+
+    复用 DtsCatalog.parse_type 拆成 (chip, group, size)，只认第三段形如 `16G`
+    的纯容量。`cv84x6_wevb_emmc` / `cv84x6_wevb_emmc_64G` 的第 64G 是 eMMC
+    容量而不是 DDR —— 必须返回 None（→ SKIP），否则会把正常板卡误判为容量不符。
+    """
+    m = _DTS_TYPE_RE.search(oemconfig_text or "")
+    if not m:
+        return None
+    parsed = DtsCatalog.parse_type(m.group(1))
+    if not parsed:
+        return None
+    size_m = _DTS_SIZE_RE.match(parsed[2])
+    return int(size_m.group(1)) if size_m else None
+
+
+def ddr_verdict(actual: Optional[int], expected: Optional[int]) -> str:
+    """DDR 比对判定 → "pass" | "fail" | "skip"
+
+    实际值读不到一律判失败（连板子容量都拿不到，不能放过）；
+    只有期望值缺失才判 SKIP —— wevb 类型本身不含容量，判失败会误杀正常板卡。
+    """
+    if actual is None:
+        return "fail"
+    if expected is None:
+        return "skip"
+    return "pass" if actual == expected else "fail"
+
+
+def is_case_skipped(platform: str, case_name: str) -> bool:
+    """该平台上该 case 是否整体跳过（SE13: SN/MAC 由 burn_oem 统一写入）"""
+    return ((platform or "").upper() == "SE13"
+            and case_name in SE13_SKIP_CASES)
+
+
+def order_cases(cases: List[str]) -> List[str]:
+    """重排 case 执行顺序：上传测试文件最先，清理测试文件最后
+
+    面板/配置给出的是插入顺序，upload_test_files 排在最后。但全新 DUT 上
+    /data/<platform>_test_files 尚不存在，脚本类 case 会先于上传执行而全部
+    失败，所以上传必须先跑。其余 case 保持原相对顺序（稳定），不增不减。
+    """
+    upload = [c for c in cases if c == "upload_test_files"]
+    remove = [c for c in cases if c == "remove_test_files"]
+    middle = [c for c in cases if c not in ("upload_test_files", "remove_test_files")]
+    return upload + middle + remove
+
+
+class DutTestThread(QThread):
+    """每个 DUT 一个测试线程"""
+
+    # Signals
+    log_signal = pyqtSignal(str, str)             # (dut_ip, message)
+    case_start_signal = pyqtSignal(str, str, str)  # (dut_ip, case_name, label)
+    case_result_signal = pyqtSignal(str, str, str, str, float)  # (ip, case, result, detail, dur)
+    progress_signal = pyqtSignal(str, int, int)   # (ip, current, total)
+    finished_signal = pyqtSignal(str, dict)       # (ip, summary)
+    interaction_signal = pyqtSignal(str, str, str)   # plain confirm
+    input_signal = pyqtSignal(str, str, str)      # (ip, case_name, prompt) needs text input
+
+    def __init__(self, dut_ip: str, platform_name: str,
+                 platform_dir: str, enabled_cases: List[str],
+                 ssh_cred: dict, write_oem: bool = False,
+                 oem_profile: str = ""):
+        super().__init__()
+        self.dut_ip = dut_ip
+        self.platform_name = platform_name
+        self.platform_dir = Path(platform_dir)
+        self.enabled_cases = enabled_cases
+        self.ssh_cred = ssh_cred
+        self.write_oem = write_oem
+        self.oem_profile = oem_profile
+
+        self._stop_event = threading.Event()       # P1-1 fix: threading.Event
+        self._interaction_event = threading.Event()
+        self._interaction_value = None
+
+        self.ssh = SSHClient(log_callback=lambda msg: self.log_signal.emit(self.dut_ip, msg))
+        self.config_svc = ConfigService(platform_dir)
+        self.runner = ScriptRunner(str(self.config_svc.config_dir),
+                                   log_callback=lambda msg: self.log_signal.emit(self.dut_ip, msg))
+        self.result_store = ResultStore()
+
+    def run(self):
+        """主执行流程 (fail-fast: 关键步骤失败立即终止)"""
+        cases = order_cases(self.enabled_cases)
+        total = len(cases)
+        self.log_signal.emit(self.dut_ip, f"=== 开始测试 {self.platform_name} DUT={self.dut_ip} 共 {total} 项 ===")
+
+        if not self._connect_ssh():
+            return self._finish({"pass": 0, "fail": 1, "skip": 0, "total": 0}, "SSH连接失败")
+
+        chip = self._read_chip_type()
+        work_dir = f"/data/{self.platform_name}_test_files"
+        pass_list, fail_list, skip_list = [], [], []
+
+        for i, case_name in enumerate(cases):
+            if self._stop_event.is_set():
+                skip_list.append(case_name)
+                continue
+
+            label = self.config_svc.get_case_label(case_name)
+            self.case_start_signal.emit(self.dut_ip, case_name, label)
+            self.progress_signal.emit(self.dut_ip, i + 1, total)
+
+            # SE13 的 SN/MAC 由 burn_oem 统一写入：直接记 SKIP，不发命令也不判 FAIL。
+            # 仍需先发 case_start，执行面板按“最后一行”更新结果，否则会覆盖上一条。
+            if is_case_skipped(self.platform_name, case_name):
+                self.log_signal.emit(self.dut_ip, f"跳过 {label}: SE13 由 burn_oem 统一写入")
+                self.case_result_signal.emit(
+                    self.dut_ip, case_name, "skip", "SE13 由 burn_oem 统一写入", 0)
+                skip_list.append(case_name)
+                continue
+
+            ok, detail = self._execute_case(case_name, label, work_dir)
+
+            if ok:
+                pass_list.append(case_name)
+            elif detail in ("skip",):
+                skip_list.append(case_name)
+            else:
+                fail_list.append(case_name)
+                # P2-6 fix: fail-fast — 关键步骤(case 列表前几项)失败不继续
+                if case_name in ("upload_test_files", "chip_type_check"):
+                    self.log_signal.emit(self.dut_ip, f"关键步骤 {label} 失败, 终止测试")
+                    break
+
+        summary = {
+            "pass": len(pass_list), "fail": len(fail_list),
+            "skip": len(skip_list), "total": total,
+            "pass_list": pass_list, "fail_list": fail_list,
+            "chip": chip,
+        }
+        self._finish(summary)
+
+    def stop(self):
+        self._stop_event.set()
+        # P1-1+P1-2 fix: 主动关闭 SSH 打断阻塞的 recv
+        try:
+            self.ssh.close()
+        except Exception:
+            pass
+
+    def set_interaction_result(self, value):
+        """value 可以是: 0=pass, 1=fail, 2=skip, 或任意字符串(烧录输入值)"""
+        self._interaction_value = value
+        self._interaction_event.set()
+
+    # ---- case dispatcher ----
+
+    def _execute_case(self, case_name: str, label: str,
+                      work_dir: str) -> tuple:
+        """执行单个 case → (ok: bool, detail: str)"""
+        # P1-2 fix: SSH 断连检测
+        if not self.ssh.is_connected:
+            self.log_signal.emit(self.dut_ip, "SSH 连接已断开, 终止测试")
+            self._stop_event.set()
+            return False, "SSH断开"
+
+        if case_name == "upload_test_files":
+            return self._handle_upload(work_dir), ""
+        elif case_name == "remove_test_files":
+            return self._handle_remove(work_dir), ""
+        elif case_name == "ddr_size_check":
+            return self._handle_ddr_check()
+        elif case_name == "burn_oem":
+            return self._handle_burn_oem(work_dir), ""
+        elif case_name == "burn_board_sn":
+            return self._handle_burn_sn(work_dir, "board_sn")
+        elif case_name == "burn_device_sn":
+            return self._handle_burn_sn(work_dir, "device_sn")
+        elif case_name == "burn_mac":
+            return self._handle_burn_mac(work_dir)
+        elif case_name in INTERACTIVE_CASES:
+            return self._handle_interactive(case_name, label)
+        else:
+            # chip_type_check / firmware_version_check 也走这里：
+            # 判定交给 script_cmd_cfg.ini 的哨兵，与 Web 一致，不再硬编码芯片表。
+            return self._exec_script(case_name, work_dir), ""
+
+    # ---- burn handlers (P0-1 fix: 两个参数) ----
+
+    def _handle_burn_sn(self, work_dir: str, which: str) -> tuple:
+        prompt = "请输入主板SN(空格)设备SN" if which == "board_sn" else "请输入序列号"
+        self.input_signal.emit(self.dut_ip, f"burn_{which}", prompt)
+        val = self._wait_for_input(90)
+        if not val:
+            self.case_result_signal.emit(self.dut_ip, f"burn_{which}", "fail", "未输入SN", 0)
+            return False, "未输入"
+        # burn_sn.sh 期望两个参数: board_sn device_sn
+        # burn_board_sn 传过去的值是 "<board_sn> <device_sn>"
+        args = val.strip()
+        # 共用 SN section
+        ok = self._exec_script("burn_board_sn", work_dir,
+                               extra_arg=args)
+        if ok:
+            self.case_result_signal.emit(self.dut_ip, "burn_board_sn", "pass", args, 0)
+        else:
+            self.case_result_signal.emit(self.dut_ip, "burn_board_sn", "fail", "烧录失败", 0)
+        return ok, ""
+
+    def _handle_burn_mac(self, work_dir: str) -> tuple:
+        self.input_signal.emit(self.dut_ip, "burn_mac", "请输入MAC(空格)MAC2")
+        val = self._wait_for_input(90)
+        if not val:
+            self.case_result_signal.emit(self.dut_ip, "burn_mac", "fail", "未输入MAC", 0)
+            return False, "未输入"
+        ok = self._exec_script("burn_mac", work_dir, extra_arg=val.strip())
+        self.case_result_signal.emit(self.dut_ip, "burn_mac",
+                                     "pass" if ok else "fail", "", 0)
+        return ok, ""
+
+    # ---- script exec ----
+
+    def _exec_script(self, case_name: str, work_dir: str,
+                     extra_arg: str = "") -> bool:
+        """SSH 执行脚本 + 哨兵匹配 → True/False"""
+        result = self.runner.run_ssh(self.ssh, case_name,
+                                     work_dir=work_dir,
+                                     extra_args=extra_arg)
+        ok = result["result"] == "pass"
+        detail = ""
+        if not ok:
+            # P1-2 fix: 检查 SSH 是否已断导致无输出
+            if not self.ssh.is_connected:
+                detail = "SSH 连接断开"
+            else:
+                output = result.get("output", "")
+                lines = [line.strip() for line in output.split("\n") if line.strip()]
+                fail_lines = [line for line in lines
+                              if "QA_FAIL" in line or "fail" in line.lower()]
+                detail = "; ".join(fail_lines[-3:]) if fail_lines else "无哨兵匹配"
+
+        self.case_result_signal.emit(
+            self.dut_ip, case_name, "pass" if ok else "fail",
+            detail, result.get("duration", 0))
+        return ok
+
+    # ---- special handlers ----
+
+    def _handle_upload(self, work_dir: str) -> bool:
+        scripts_dir = self.platform_dir / "scripts"
+        if not scripts_dir.is_dir():
+            self.log_signal.emit(self.dut_ip, f"脚本目录不存在: {scripts_dir}")
+            self.case_result_signal.emit(self.dut_ip, "upload_test_files", "fail", "本地脚本目录不存在", 0)
+            return False
+        self.log_signal.emit(self.dut_ip, "开始上传测试文件...")
+        try:
+            self.ssh.exec_cmd(f"mkdir -p {work_dir}", timeout=5,
+                              sudo=True, sudo_password=self._sudo_pwd)
+            self.ssh.exec_cmd(f"chown linaro:linaro {work_dir}", timeout=5,
+                              sudo=True, sudo_password=self._sudo_pwd)
+            ok = self.ssh.upload_directory(str(scripts_dir), work_dir)
+            if ok:
+                self.ssh.exec_cmd(f"chmod +x {work_dir}/*.sh", timeout=5,
+                                  sudo=True, sudo_password=self._sudo_pwd)
+                self.log_signal.emit(self.dut_ip, "测试文件上传完成")
+            self.case_result_signal.emit(
+                self.dut_ip, "upload_test_files", "pass" if ok else "fail",
+                "" if ok else "SFTP上传失败", 0)
+            return ok
+        except Exception as e:
+            self.case_result_signal.emit(self.dut_ip, "upload_test_files", "fail", str(e), 0)
+            return False
+
+    def _handle_remove(self, work_dir: str) -> bool:
+        try:
+            self.ssh.exec_cmd(f"rm -rf {work_dir}", timeout=5,
+                              sudo=True, sudo_password=self._sudo_pwd)
+            self.case_result_signal.emit(self.dut_ip, "remove_test_files", "pass", "", 0)
+            return True
+        except Exception as e:
+            self.case_result_signal.emit(self.dut_ip, "remove_test_files", "fail", str(e), 0)
+            return False
+
+    def _handle_ddr_check(self) -> tuple:
+        try:
+            stdout, _, _ = self.ssh.exec_cmd("show_ddr 2>/dev/null", timeout=10,
+                                             sudo=True, sudo_password=self._sudo_pwd)
+        except Exception as e:
+            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail", str(e), 0)
+            return False, str(e)
+
+        actual = parse_ddr_actual_gb(stdout)
+        if actual is None:
+            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail",
+                                         "show_ddr 无 SIZE", 0)
+            return False, "无SIZE"
+
+        # 期望容量取自 OEMconfig.ini 的 DTS_TYPE（开机时由 bmrt_setup 从 boot1 同步）
+        expected = None
+        try:
+            oem, _, _ = self.ssh.exec_cmd(
+                "grep DTS_TYPE /factory/OEMconfig.ini 2>/dev/null", timeout=5)
+            expected = parse_ddr_expected_gb(oem)
+        except Exception as e:
+            self.log_signal.emit(self.dut_ip, f"读取 OEMconfig 失败: {e}")
+
+        verdict = ddr_verdict(actual, expected)
+        if verdict == "skip":
+            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "skip",
+                                         "DTS_TYPE 无容量", 0)
+            return False, "skip"
+        if verdict == "fail":
+            detail = f"DDR {actual}GB ≠ DTS_TYPE {expected}GB"
+            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail", detail, 0)
+            return False, "容量不符"
+        self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "pass",
+                                     f"DDR: {actual}GB", 0)
+        return True, ""
+
+    def _handle_burn_oem(self, work_dir: str) -> bool:
+        if not self.write_oem:
+            self.case_result_signal.emit(self.dut_ip, "burn_oem", "skip", "未启用写入OEM", 0)
+            return True
+        return self._exec_script("burn_oem", work_dir)
+
+    def _handle_interactive(self, case_name: str, label: str) -> tuple:
+        self.interaction_signal.emit(self.dut_ip, case_name,
+                                     f"请检查: {label} 是否正常?")
+        val = self._wait_for_interaction(90)
+        if val == "pass":
+            self.case_result_signal.emit(self.dut_ip, case_name, "pass", "操作员确认", 0)
+            return True, ""
+        elif val == "skip":
+            self.case_result_signal.emit(self.dut_ip, case_name, "skip", "操作员跳过", 0)
+            return True, "skip"
+        else:
+            self.case_result_signal.emit(self.dut_ip, case_name, "fail", "操作员确认为失败", 0)
+            return False, "确认失败"
+
+    # ---- helpers ----
+
+    @property
+    def _sudo_pwd(self) -> str:
+        return self.ssh_cred.get("password", "linaro")
+
+    def _connect_ssh(self) -> bool:
+        self.log_signal.emit(self.dut_ip, f"正在连接 {self.dut_ip}...")
+        ok = self.ssh.connect(self.dut_ip,
+                              user=self.ssh_cred.get("user", "linaro"),
+                              password=self.ssh_cred.get("password", "linaro"),
+                              port=self.ssh_cred.get("port", 22))
+        if not ok:
+            self.log_signal.emit(self.dut_ip, f"SSH 连接 {self.dut_ip} 失败")
+        return ok
+
+    def _read_chip_type(self) -> str:
+        try:
+            stdout, _, _ = self.ssh.exec_cmd(
+                "busybox devmem 0x27102014 2>/dev/null", timeout=5,
+                sudo=True, sudo_password=self._sudo_pwd)
+            val = stdout.strip().lower()
+            if val in ("0x00000000", "0x000001ff"):
+                return "bm1688"
+            elif val in ("0x000000f9", "0x000000c1"):
+                return "cv186ah"
+            elif val:
+                return f"unknown({val})"
+        except Exception:
+            pass
+        return "?"
+
+    def _wait_for_interaction(self, timeout: int = 90) -> Optional[str]:
+        """等待确认对话框(dut线程阻塞,主线程处理UI)"""
+        self._interaction_event.clear()
+        self._interaction_value = None
+        if self._interaction_event.wait(timeout=timeout):
+            val = self._interaction_value
+            if val in (0, "pass"):
+                return "pass"
+            if val in (1, "fail"):
+                return "fail"
+            if val in (2, "skip"):
+                return "skip"
+            return str(val)
+        return None  # timeout
+
+    def _wait_for_input(self, timeout: int = 90) -> Optional[str]:
+        """等待文本输入对话框"""
+        self._interaction_event.clear()
+        self._interaction_value = None
+        if self._interaction_event.wait(timeout=timeout):
+            val = self._interaction_value
+            if isinstance(val, str):
+                return val.strip()
+            return None
+        return None
+
+    def _finish(self, summary: dict, error: str = ""):
+        if error:
+            summary["error"] = error
+        try:
+            # 读取 SN
+            sn = "?"
+            try:
+                out, _, _ = self.ssh.exec_cmd(
+                    "cat /factory/OEMconfig.ini 2>/dev/null | grep -i sn | head -1",
+                    timeout=3, sudo=True, sudo_password=self._sudo_pwd)
+                if out and "=" in out:
+                    sn = out.strip().split("=", 1)[1].strip()
+            except Exception:
+                pass
+
+            run_id = self.result_store.save_test_run({
+                "platform": self.platform_name,
+                "dut_ip": self.dut_ip,
+                "dut_chip": summary.get("chip", "?"),
+                "dut_sn": sn,
+                "pass_count": summary["pass"],
+                "fail_count": summary["fail"],
+                "total": summary["total"],
+                "status": "completed" if summary["fail"] == 0 else "failed",
+            })
+            # 逐条保存 case 结果（带标签）
+            for cn in summary.get("pass_list", []):
+                label = self.config_svc.get_case_label(cn)
+                self.result_store.save_case_result(run_id, cn, case_label=label, result="pass")
+            for cn in summary.get("fail_list", []):
+                label = self.config_svc.get_case_label(cn)
+                self.result_store.save_case_result(run_id, cn, case_label=label, result="fail")
+        except Exception as e:
+            self.log_signal.emit(self.dut_ip, f"保存结果失败: {e}")
+        self.log_signal.emit(self.dut_ip,
+            f"=== 完成: 通过 {summary['pass']}/{summary['total']}, 失败 {summary['fail']} ===")
+        self.finished_signal.emit(self.dut_ip, summary)
+        self.ssh.close()
+
+
+class TestManager(QObject):
+    """管理多个 DutTestThread"""
+
+    all_finished_signal = pyqtSignal()
+
+    def __init__(self):
+        super().__init__()
+        self._threads: Dict[str, DutTestThread] = {}
+        self._batch_ips: List[str] = []
+
+    def start_test(self, dut_ip: str, **kwargs):
+        thread = DutTestThread(dut_ip, **kwargs)
+        thread.finished_signal.connect(self._on_thread_finished)
+        self._threads[dut_ip] = thread
+        thread.start()
+
+    def start_tests(self, dut_ips: List[str], platform_name: str,
+                    platform_dir: str, enabled_cases: List[str],
+                    ssh_cred: dict, write_oem: bool = False):
+        self._batch_ips = list(dut_ips)
+        for ip in dut_ips:
+            self.start_test(ip, platform_name=platform_name,
+                           platform_dir=platform_dir,
+                           enabled_cases=enabled_cases,
+                           ssh_cred=ssh_cred, write_oem=write_oem)
+
+    def stop_all(self):
+        for t in self._threads.values():
+            t.stop()
+
+    def set_interaction(self, dut_ip: str, value):
+        if dut_ip in self._threads:
+            self._threads[dut_ip].set_interaction_result(value)
+
+    def _on_thread_finished(self, dut_ip: str, summary: dict):
+        # P1-3 fix: 清理已完成的线程
+        if dut_ip in self._threads:
+            t = self._threads[dut_ip]
+            if not t.isRunning():
+                t.wait(1000)
+                t.deleteLater()
+        # 检查当前批次是否全部完成
+        all_done = all(
+            ip not in self._threads or not self._threads[ip].isRunning()
+            for ip in self._batch_ips)
+        if all_done and self._batch_ips:
+            self.all_finished_signal.emit()
+            self._batch_ips = []

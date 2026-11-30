@@ -1,0 +1,131 @@
+"""测试配置面板 — 网格并列布局 + 可编辑配置"""
+from PyQt5.QtWidgets import (
+    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+    QGroupBox, QCheckBox, QPushButton, QLabel,
+    QScrollArea, QFrame,
+)
+from PyQt5.QtCore import pyqtSignal
+
+from ..models.config_service import ConfigService
+
+
+class TestConfigPanel(QWidget):
+    test_start_requested = pyqtSignal(list, bool)  # (enabled_cases, write_oem)
+
+    def __init__(self):
+        super().__init__()
+        self.config_svc = None
+        self._checkboxes = {}
+        self._setup_ui()
+
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 4, 0, 4)
+
+        # 工具栏
+        toolbar = QHBoxLayout()
+        btn_select_all = QPushButton("全选")
+        btn_select_all.clicked.connect(lambda: self._toggle_group(None, True))
+        toolbar.addWidget(btn_select_all)
+        btn_deselect_all = QPushButton("取消全选")
+        btn_deselect_all.clicked.connect(lambda: self._toggle_group(None, False))
+        toolbar.addWidget(btn_deselect_all)
+        toolbar.addStretch()
+        self.lbl_info = QLabel("")
+        toolbar.addWidget(self.lbl_info)
+        layout.addLayout(toolbar)
+
+        # 滚动区域 — 网格布局
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        container = QWidget()
+        self.groups_layout = QGridLayout(container)
+        self.groups_layout.setSpacing(8)
+        scroll.setWidget(container)
+        layout.addWidget(scroll)
+
+        # 底部按钮
+        btn_row = QHBoxLayout()
+        self.chk_write_oem = QCheckBox("写入OEM")
+        self.chk_write_oem.setToolTip("首次测试或更换eMMC后必须勾选")
+        btn_row.addWidget(self.chk_write_oem)
+        btn_row.addStretch()
+        btn_start = QPushButton("开始测试")
+        btn_start.setMinimumHeight(36)
+        btn_start.setStyleSheet("font-weight: bold; font-size: 14px;")
+        btn_start.clicked.connect(self._on_start)
+        btn_row.addWidget(btn_start)
+        layout.addLayout(btn_row)
+
+    def set_platform(self, name: str, platform_dir: str):
+        self.config_svc = ConfigService(platform_dir)
+        self._build_groups(name)
+
+    def _build_groups(self, platform_name: str):
+        # 清空
+        while self.groups_layout.count():
+            item = self.groups_layout.takeAt(0)
+            if item.widget():
+                item.widget().setParent(None)
+        self._checkboxes.clear()
+
+        all_cases = self.config_svc.get_test_cases()
+        groups = self.config_svc.get_case_groups()
+
+        col = 0
+        row = 0
+        max_cols = 3  # 每行 3 列
+
+        for group_name, case_names in groups.items():
+            # 只显示在配置文件中有定义的 case
+            visible = [cn for cn in case_names if cn in all_cases]
+            if not visible:
+                continue
+
+            grp = QGroupBox(group_name)
+            grp_layout = QVBoxLayout(grp)
+            grp_layout.setSpacing(2)
+
+            for cn in visible:
+                label = self.config_svc.get_case_label(cn)
+                enabled = all_cases.get(cn, False)
+                cb = QCheckBox(f"{label}")
+                cb.setChecked(enabled)
+                cb.stateChanged.connect(
+                    lambda state, n=cn: self._on_case_toggled(n, state))
+                self._checkboxes[cn] = cb
+                grp_layout.addWidget(cb)
+
+            self.groups_layout.addWidget(grp, row, col)
+            col += 1
+            if col >= max_cols:
+                col = 0
+                row += 1
+
+        self.groups_layout.setRowStretch(row + 1, 1)
+        self._update_info()
+
+    def _toggle_group(self, group_name=None, enable=True):
+        if group_name is None:
+            # 全部
+            for cb in self._checkboxes.values():
+                cb.setChecked(enable)
+        self._update_info()
+
+    def _on_case_toggled(self, case_name: str, state: int):
+        if self.config_svc:
+            self.config_svc.update_case_enabled(case_name, state == 2)
+        self._update_info()
+
+    def _update_info(self):
+        total = len(self._checkboxes)
+        enabled = sum(1 for cb in self._checkboxes.values() if cb.isChecked())
+        self.lbl_info.setText(f"已选 {enabled}/{total}")
+
+    def _on_start(self):
+        cases = []
+        for cn, cb in self._checkboxes.items():
+            if cb.isChecked():
+                cases.append(cn)
+        self.test_start_requested.emit(cases, self.chk_write_oem.isChecked())
