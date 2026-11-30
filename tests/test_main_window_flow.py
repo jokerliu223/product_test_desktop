@@ -19,8 +19,8 @@ TARGET = "bm1688_se9v1_16G"
 
 
 class TestStartTestsGate(unittest.TestCase):
-    SEAMS = ("_mismatch_asker", "_apply_confirmer", "_oem_confirmer",
-             "_dts_apply_runner", "_dts_apply_reporter")
+    SEAMS = ("_mismatch_asker", "_dts_ok_notifier", "_apply_confirmer",
+             "_oem_confirmer", "_dts_apply_runner", "_dts_apply_reporter")
 
     @classmethod
     def setUpClass(cls):
@@ -43,6 +43,7 @@ class TestStartTestsGate(unittest.TestCase):
         self.starts = []
         self.runs = []
         self.oem_calls = []
+        self.dts_ok_calls = []
         self.win.device_scan.selected_ips = (
             lambda: [d["ip"] for d in self.devices])
         self.win.device_scan.selected_devices = lambda: list(self.devices)
@@ -56,6 +57,9 @@ class TestStartTestsGate(unittest.TestCase):
 
         MainWindow._dts_apply_runner = record_run
         MainWindow._dts_apply_reporter = lambda results: None
+        # DTS 正常提示用真实模态框会阻塞；记录调用即可
+        MainWindow._dts_ok_notifier = (
+            lambda unknown: self.dts_ok_calls.append(list(unknown)))
 
     def tearDown(self):
         for name, value in self._orig_seams.items():
@@ -119,6 +123,28 @@ class TestStartTestsGate(unittest.TestCase):
         self.win._start_tests([], False)
         self.assertIn("无法读取 DTS",
                       self.win.status_bar.currentMessage())
+        self.assertEqual(len(self.starts), 1)
+
+    # ---- DTS 正常提示 ----
+
+    def test_all_match_notifies_ok_and_starts(self):
+        self.devices = [{"ip": "1.1.1.1", "dts_type": TARGET,
+                         "chip_type": "bm1688", "ssh_ok": True}]
+        self.win._start_tests([], False)
+        self.assertEqual(self.dts_ok_calls, [[]])
+        self.assertEqual(len(self.starts), 1)
+
+    def test_unknown_dts_notifies_skipped_and_starts(self):
+        self.devices = [{"ip": "1.1.1.1", "dts_type": "?",
+                         "chip_type": "?", "ssh_ok": True}]
+        self.win._start_tests([], False)
+        self.assertEqual(self.dts_ok_calls, [["1.1.1.1"]])
+        self.assertEqual(len(self.starts), 1)
+
+    def test_mismatch_does_not_notify_ok(self):
+        MainWindow._mismatch_asker = lambda mismatches, target: "ignore"
+        self.win._start_tests([], False)
+        self.assertEqual(self.dts_ok_calls, [])
         self.assertEqual(len(self.starts), 1)
 
 

@@ -61,6 +61,7 @@ class MainWindow(QMainWindow):
     # 类级测试 seam：替换真实模态框/后台线程，覆盖「点开始测试 → 是否写盘重启」这条
     # 安全门径。取值放在 type(self) 上而不是 self 上，避免普通函数被绑定成方法。
     _mismatch_asker = None      # callable(mismatches, target) -> apply/ignore/cancel
+    _dts_ok_notifier = None     # callable(unknown_ips: list) -> None
     _apply_confirmer = None     # callable(mismatches, target) -> bool
     _oem_confirmer = None       # callable(target) -> bool
     _dts_apply_runner = None    # callable(devices, target, ssh_cred) -> results
@@ -197,6 +198,9 @@ class MainWindow(QMainWindow):
                     "无法读取 DTS：%s（已跳过比对，不视为不一致）"
                     % ", ".join(unknown), 8000)
             mismatches = find_dts_mismatches(devices, target)
+            if not mismatches:
+                notify = type(self)._dts_ok_notifier or self._notify_dts_ok
+                notify(unknown)
             if mismatches:
                 ask = type(self)._mismatch_asker or self._ask_dts_mismatch
                 action = ask(mismatches, target)
@@ -240,6 +244,14 @@ class MainWindow(QMainWindow):
                                   enabled_cases, ssh_cred, write_oem)
 
     # ---- DTS 比对 / 配置流程 ----
+
+    def _notify_dts_ok(self, unknown):
+        if unknown:
+            QMessageBox.information(
+                self, "DTS 检查",
+                "%d 台设备无法读取 DTS，已跳过比对，可直接测试" % len(unknown))
+        else:
+            QMessageBox.information(self, "DTS 检查", "DTS 正常，可直接测试")
 
     def _ask_dts_mismatch(self, mismatches: list, target: str) -> str:
         """三选一：apply（配置并重启）/ ignore（忽略并继续）/ cancel"""
@@ -332,12 +344,12 @@ class MainWindow(QMainWindow):
         if not failed:
             QMessageBox.information(
                 self, "DTS 配置完成",
-                "DTS 已配置，设备正在重启，请等待约 60s 后重新扫描并开始测试")
+                "DTS 已配置，设备正在重启，请等待约 30 秒后重新扫描并连接设备，再进行测试")
             return
 
         detail = "\n".join("%s: %s" % (r.get("ip", ""), r.get("msg", ""))
                            for r in failed)
-        tail = ("成功设备的 DTS 已配置，设备正在重启，请等待约 60s 后重新扫描；"
+        tail = ("成功设备的 DTS 已配置，设备正在重启，请等待约 30 秒后重新扫描并连接设备；"
                 "失败设备请修正后重试。")
         QMessageBox.warning(
             self, "DTS 配置完成",

@@ -41,6 +41,7 @@
 - 枚举返回 1 属正常（只列不写），忽略退出码。
 - 写盘后由操作员确认重启；重启后 `bmrt_setup.service` 自动重建 OEMconfig，再人工重新测试。
 - `burn_oem` 与 `dts_tool` 同写 boot1 offset 160，勾选「写入OEM」且已配 DTS 时弹提示。
+- 测试前：DTS 一致时提示「DTS 正常，可直接测试」；配置并重启后提示等待约 **30 秒**后重新扫描并连接设备。
 
 ### 2. SE13 对齐 Web
 
@@ -79,7 +80,7 @@
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **90/90 PASS** |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **93/93 PASS** |
 | 修改脚本 `bash -n` | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |
