@@ -1,9 +1,13 @@
 """结果查询面板"""
+import html
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
     QDialog, QTextEdit, QComboBox,
 )
+from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QColor
 
 from ..models.result_store import ResultStore
 
@@ -24,25 +28,39 @@ class ResultDetailDialog(QDialog):
             f"通过: {run_detail.get('pass_count',0)}/{run_detail.get('total_cases',0)}  "
             f"失败: {run_detail.get('fail_count',0)}"
         )
+        # 这些字段来自 DUT/配置，按纯文本显示，避免内容里的尖括号被当成富文本
+        info.setTextFormat(Qt.PlainText)
         layout.addWidget(info)
 
         text = QTextEdit()
         text.setReadOnly(True)
         text.setFontFamily("Courier New")
-        lines = []
+        rows = []
         for c in run_detail.get("cases", []):
-            icon = "PASS" if c["result"] == "pass" else "FAIL" if c["result"] == "fail" else "SKIP"
-            lines.append(f"[{icon}] {c.get('case_label', c['case_name'])} "
-                        f"({c.get('duration_ms',0)}ms)")
+            result = str(c.get("result", ""))
+            if result == "pass":
+                color, icon = "#1a7f37", "PASS"
+            elif result == "fail":
+                color, icon = "#cf222e", "FAIL"
+            else:
+                color, icon = "#6e7781", "SKIP"
+            name = c.get("case_label") or c.get("case_name", "")
+            rows.append(
+                f'<div style="color:{color}">[{icon}] {html.escape(str(name))} '
+                f'({int(c.get("duration_ms", 0))}ms)</div>')
             if c.get("output"):
                 # 截取关键部分
-                out = c["output"]
+                out = str(c["output"])
                 if len(out) > 500:
                     out = "..." + out[-500:]
-                lines.append(f"     {out.strip()[:200]}")
+                rows.append(
+                    f'<div style="color:#57606a">'
+                    f'{html.escape(out.strip()[:200])}</div>')
             if c.get("fail_reason"):
-                lines.append(f"  -> 失败原因: {c['fail_reason']}")
-        text.setPlainText("\n".join(lines) if lines else "暂无详情")
+                rows.append(
+                    f'<div style="color:#cf222e">失败原因: '
+                    f'{html.escape(str(c["fail_reason"]))}</div>')
+        text.setHtml("\n".join(rows) if rows else "<div>暂无详情</div>")
         layout.addWidget(text)
 
 
@@ -99,7 +117,14 @@ class ResultViewPanel(QWidget):
             self.table.setItem(row, 5, QTableWidgetItem(r.get("start_time", "")))
             self.table.setItem(row, 6, QTableWidgetItem(
                 f"{r.get('pass_count',0)}/{r.get('total_cases',0)}"))
-            self.table.setItem(row, 7, QTableWidgetItem(r.get("status", "")))
+            status = r.get("status", "")
+            status_item = QTableWidgetItem(status)
+            # 状态列直接标色，扫一眼就能区分完成/失败，不用逐行读文字
+            if status == "completed":
+                status_item.setForeground(QColor("green"))
+            elif status == "failed":
+                status_item.setForeground(QColor("red"))
+            self.table.setItem(row, 7, status_item)
 
     def _on_double_click(self, row: int, col: int):
         run_id = int(self.table.item(row, 0).text())

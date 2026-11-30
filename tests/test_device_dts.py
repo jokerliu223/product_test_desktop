@@ -64,6 +64,14 @@ class TestScanPanel(unittest.TestCase):
         self.assertEqual(p.table.rowCount(), 0)
         self.assertEqual(p._devices, [])
 
+    def test_default_ip_range_matches_dut_management_link(self):
+        from PyQt5.QtWidgets import QApplication
+        from app.widgets.device_scan_panel import DeviceScanPanel
+        self.app = QApplication.instance() or QApplication([])
+        p = DeviceScanPanel()
+        self.assertEqual(p.ip_start.text(), "192.168.150.1")
+        self.assertEqual(p.ip_end.text(), "192.168.150.254")
+
 
 if __name__ == "__main__":
     unittest.main()

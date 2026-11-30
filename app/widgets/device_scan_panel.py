@@ -40,11 +40,12 @@ class DeviceScanPanel(QWidget):
         # 扫描控制行
         ctrl = QHBoxLayout()
         ctrl.addWidget(QLabel("IP 范围:"))
-        self.ip_start = QLineEdit("192.168.1.1")
+        # 默认对齐 DUT eth1 管理口网段（192.168.150.x），减少每次手改
+        self.ip_start = QLineEdit("192.168.150.1")
         self.ip_start.setFixedWidth(110)
         ctrl.addWidget(self.ip_start)
         ctrl.addWidget(QLabel("~"))
-        self.ip_end = QLineEdit("192.168.1.254")
+        self.ip_end = QLineEdit("192.168.150.254")
         self.ip_end.setFixedWidth(110)
         ctrl.addWidget(self.ip_end)
         ctrl.addWidget(QLabel("用户:"))

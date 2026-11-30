@@ -7,15 +7,48 @@ from PyQt5.QtWidgets import (
 from PyQt5.QtGui import QColor, QFont
 
 from ..models.test_executor import TestManager
+from ..models.config_service import ConfigService
+
+
+def summarize_batch(summaries: dict, label_fn) -> tuple:
+    """汇总整批 DUT 的 summary → (all_pass, 弹窗文案)
+
+    summaries: {dut_ip: {"pass", "fail", "fail_list", "error", ...}}
+    text 为空表示无事可报（例如还没跑出任何结果）。
+    """
+    if not summaries:
+        return False, ""
+
+    failed_lines = []
+    for ip, s in summaries.items():
+        fails = s.get("fail_list") or []
+        err = (s.get("error") or "").strip()
+        if s.get("fail", 0) == 0 and not err:
+            continue
+        parts = [label_fn(cn) for cn in fails]
+        if err:
+            parts.append(err)
+        if not parts:
+            parts.append(f"失败 {s.get('fail', 0)} 项")
+        failed_lines.append(f"{ip}: {'; '.join(parts)}")
+
+    if not failed_lines:
+        return True, "接口测试完成，全部通过"
+    return False, "接口测试完成，失败项：\n" + "\n".join(failed_lines)
 
 
 class TestExecutionPanel(QWidget):
+    # 测试注入点：headless 用例不应弹出真实模态框
+    _finish_notifier = None
+
     def __init__(self):
         super().__init__()
         self._manager = TestManager()
         self._platform_name = ""
         self._platform_dir = ""
         self._dut_widgets = {}  # ip -> {progress, log, table}
+        # 在这里连一次即可；放到 start() 会因多批次重复连接而重复弹窗
+        self._manager.all_finished_signal.connect(self._on_all_finished)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -86,19 +119,23 @@ class TestExecutionPanel(QWidget):
         self._total_map[ip] = total
         vl.addLayout(title)
 
-        # 日志
+        # 日志与结果表左右并排：纵向堆叠时两者高度都太小，日志反而被挤没
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+
         log = QTextEdit()
         log.setReadOnly(True)
-        log.setMaximumHeight(120)
+        log.setMinimumHeight(160)
         log.setFont(QFont("monospace", 9))
-        vl.addWidget(log)
+        body.addWidget(log, 2)
 
-        # 结果表
         table = QTableWidget(0, 3)
         table.setHorizontalHeaderLabels(["测试项", "结果", "耗时"])
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        table.setMaximumHeight(200)
-        vl.addWidget(table)
+        table.setMinimumHeight(160)
+        body.addWidget(table, 3)
+
+        vl.addLayout(body, 1)
 
         self.dut_layout.addWidget(w)
         self._dut_widgets[ip] = {"progress": progress, "log": log, "table": table}
@@ -178,6 +215,18 @@ class TestExecutionPanel(QWidget):
 
     def _get_total_cases(self, ip: str) -> int:
         return getattr(self, '_total_map', {}).get(ip, 1)
+
+    def _on_all_finished(self, summaries: dict):
+        label_fn = ConfigService(self._platform_dir).get_case_label
+        all_pass, text = summarize_batch(summaries, label_fn)
+        if not text:
+            return
+        if self._finish_notifier is not None:
+            self._finish_notifier(all_pass, text)
+        elif all_pass:
+            QMessageBox.information(self, "接口测试完成", text)
+        else:
+            QMessageBox.warning(self, "接口测试完成", text)
 
     def _abort(self):
         self._manager.stop_all()

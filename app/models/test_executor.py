@@ -122,6 +122,8 @@ class DutTestThread(QThread):
         self._stop_event = threading.Event()       # P1-1 fix: threading.Event
         self._interaction_event = threading.Event()
         self._interaction_value = None
+        # 逐条 case 结果缓存：_finish 落库时带上具体失败原因和耗时
+        self._case_records = []
 
         self.ssh = SSHClient(log_callback=lambda msg: self.log_signal.emit(self.dut_ip, msg))
         self.config_svc = ConfigService(platform_dir)
@@ -145,6 +147,12 @@ class DutTestThread(QThread):
         for i, case_name in enumerate(cases):
             if self._stop_event.is_set():
                 skip_list.append(case_name)
+                # 中止后剩余 case 不发信号（没有 case_start 行会被误写成上一条结果），
+                # 但要落库，避免查询结果里出现“凭空消失”的测试项
+                self._case_records.append({
+                    "case": case_name, "result": "skip",
+                    "detail": "未执行（已中止）", "duration": 0.0,
+                })
                 continue
 
             label = self.config_svc.get_case_label(case_name)
@@ -155,8 +163,7 @@ class DutTestThread(QThread):
             # 仍需先发 case_start，执行面板按“最后一行”更新结果，否则会覆盖上一条。
             if is_case_skipped(self.platform_name, case_name):
                 self.log_signal.emit(self.dut_ip, f"跳过 {label}: SE13 由 burn_oem 统一写入")
-                self.case_result_signal.emit(
-                    self.dut_ip, case_name, "skip", "SE13 由 burn_oem 统一写入", 0)
+                self._emit_case_result(case_name, "skip", "SE13 由 burn_oem 统一写入", 0)
                 skip_list.append(case_name)
                 continue
 
@@ -193,6 +200,15 @@ class DutTestThread(QThread):
         """value 可以是: 0=pass, 1=fail, 2=skip, 或任意字符串(烧录输入值)"""
         self._interaction_value = value
         self._interaction_event.set()
+
+    def _emit_case_result(self, case_name: str, result: str,
+                         detail: str = "", duration: float = 0.0):
+        """上报单条结果，同时缓存给 _finish 落库（失败原因/耗时只在这里有）"""
+        self.case_result_signal.emit(self.dut_ip, case_name, result, detail, duration)
+        self._case_records.append({
+            "case": case_name, "result": result,
+            "detail": detail, "duration": duration,
+        })
 
     # ---- case dispatcher ----
 
@@ -233,7 +249,7 @@ class DutTestThread(QThread):
         self.input_signal.emit(self.dut_ip, f"burn_{which}", prompt)
         val = self._wait_for_input(90)
         if not val:
-            self.case_result_signal.emit(self.dut_ip, f"burn_{which}", "fail", "未输入SN", 0)
+            self._emit_case_result(f"burn_{which}", "fail", "未输入SN", 0)
             return False, "未输入"
         # burn_sn.sh 期望两个参数: board_sn device_sn
         # burn_board_sn 传过去的值是 "<board_sn> <device_sn>"
@@ -242,20 +258,19 @@ class DutTestThread(QThread):
         ok = self._exec_script("burn_board_sn", work_dir,
                                extra_arg=args)
         if ok:
-            self.case_result_signal.emit(self.dut_ip, "burn_board_sn", "pass", args, 0)
+            self._emit_case_result("burn_board_sn", "pass", args, 0)
         else:
-            self.case_result_signal.emit(self.dut_ip, "burn_board_sn", "fail", "烧录失败", 0)
+            self._emit_case_result("burn_board_sn", "fail", "烧录失败", 0)
         return ok, ""
 
     def _handle_burn_mac(self, work_dir: str) -> tuple:
         self.input_signal.emit(self.dut_ip, "burn_mac", "请输入MAC(空格)MAC2")
         val = self._wait_for_input(90)
         if not val:
-            self.case_result_signal.emit(self.dut_ip, "burn_mac", "fail", "未输入MAC", 0)
+            self._emit_case_result("burn_mac", "fail", "未输入MAC", 0)
             return False, "未输入"
         ok = self._exec_script("burn_mac", work_dir, extra_arg=val.strip())
-        self.case_result_signal.emit(self.dut_ip, "burn_mac",
-                                     "pass" if ok else "fail", "", 0)
+        self._emit_case_result("burn_mac", "pass" if ok else "fail", "", 0)
         return ok, ""
 
     # ---- script exec ----
@@ -279,8 +294,8 @@ class DutTestThread(QThread):
                               if "QA_FAIL" in line or "fail" in line.lower()]
                 detail = "; ".join(fail_lines[-3:]) if fail_lines else "无哨兵匹配"
 
-        self.case_result_signal.emit(
-            self.dut_ip, case_name, "pass" if ok else "fail",
+        self._emit_case_result(
+            case_name, "pass" if ok else "fail",
             detail, result.get("duration", 0))
         return ok
 
@@ -290,7 +305,7 @@ class DutTestThread(QThread):
         scripts_dir = self.platform_dir / "scripts"
         if not scripts_dir.is_dir():
             self.log_signal.emit(self.dut_ip, f"脚本目录不存在: {scripts_dir}")
-            self.case_result_signal.emit(self.dut_ip, "upload_test_files", "fail", "本地脚本目录不存在", 0)
+            self._emit_case_result("upload_test_files", "fail", "本地脚本目录不存在", 0)
             return False
         self.log_signal.emit(self.dut_ip, "开始上传测试文件...")
         try:
@@ -303,22 +318,22 @@ class DutTestThread(QThread):
                 self.ssh.exec_cmd(f"chmod +x {work_dir}/*.sh", timeout=5,
                                   sudo=True, sudo_password=self._sudo_pwd)
                 self.log_signal.emit(self.dut_ip, "测试文件上传完成")
-            self.case_result_signal.emit(
-                self.dut_ip, "upload_test_files", "pass" if ok else "fail",
+            self._emit_case_result(
+                "upload_test_files", "pass" if ok else "fail",
                 "" if ok else "SFTP上传失败", 0)
             return ok
         except Exception as e:
-            self.case_result_signal.emit(self.dut_ip, "upload_test_files", "fail", str(e), 0)
+            self._emit_case_result("upload_test_files", "fail", str(e), 0)
             return False
 
     def _handle_remove(self, work_dir: str) -> bool:
         try:
             self.ssh.exec_cmd(f"rm -rf {work_dir}", timeout=5,
                               sudo=True, sudo_password=self._sudo_pwd)
-            self.case_result_signal.emit(self.dut_ip, "remove_test_files", "pass", "", 0)
+            self._emit_case_result("remove_test_files", "pass", "", 0)
             return True
         except Exception as e:
-            self.case_result_signal.emit(self.dut_ip, "remove_test_files", "fail", str(e), 0)
+            self._emit_case_result("remove_test_files", "fail", str(e), 0)
             return False
 
     def _handle_ddr_check(self) -> tuple:
@@ -326,13 +341,12 @@ class DutTestThread(QThread):
             stdout, _, _ = self.ssh.exec_cmd("show_ddr 2>/dev/null", timeout=10,
                                              sudo=True, sudo_password=self._sudo_pwd)
         except Exception as e:
-            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail", str(e), 0)
+            self._emit_case_result("ddr_size_check", "fail", str(e), 0)
             return False, str(e)
 
         actual = parse_ddr_actual_gb(stdout)
         if actual is None:
-            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail",
-                                         "show_ddr 无 SIZE", 0)
+            self._emit_case_result("ddr_size_check", "fail", "show_ddr 无 SIZE", 0)
             return False, "无SIZE"
 
         # 期望容量取自 OEMconfig.ini 的 DTS_TYPE（开机时由 bmrt_setup 从 boot1 同步）
@@ -346,20 +360,18 @@ class DutTestThread(QThread):
 
         verdict = ddr_verdict(actual, expected)
         if verdict == "skip":
-            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "skip",
-                                         "DTS_TYPE 无容量", 0)
+            self._emit_case_result("ddr_size_check", "skip", "DTS_TYPE 无容量", 0)
             return False, "skip"
         if verdict == "fail":
             detail = f"DDR {actual}GB ≠ DTS_TYPE {expected}GB"
-            self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "fail", detail, 0)
+            self._emit_case_result("ddr_size_check", "fail", detail, 0)
             return False, "容量不符"
-        self.case_result_signal.emit(self.dut_ip, "ddr_size_check", "pass",
-                                     f"DDR: {actual}GB", 0)
+        self._emit_case_result("ddr_size_check", "pass", f"DDR: {actual}GB", 0)
         return True, ""
 
     def _handle_burn_oem(self, work_dir: str) -> bool:
         if not self.write_oem:
-            self.case_result_signal.emit(self.dut_ip, "burn_oem", "skip", "未启用写入OEM", 0)
+            self._emit_case_result("burn_oem", "skip", "未启用写入OEM", 0)
             return True
         return self._exec_script("burn_oem", work_dir)
 
@@ -368,13 +380,13 @@ class DutTestThread(QThread):
                                      f"请检查: {label} 是否正常?")
         val = self._wait_for_interaction(90)
         if val == "pass":
-            self.case_result_signal.emit(self.dut_ip, case_name, "pass", "操作员确认", 0)
+            self._emit_case_result(case_name, "pass", "操作员确认", 0)
             return True, ""
         elif val == "skip":
-            self.case_result_signal.emit(self.dut_ip, case_name, "skip", "操作员跳过", 0)
+            self._emit_case_result(case_name, "skip", "操作员跳过", 0)
             return True, "skip"
         else:
-            self.case_result_signal.emit(self.dut_ip, case_name, "fail", "操作员确认为失败", 0)
+            self._emit_case_result(case_name, "fail", "操作员确认为失败", 0)
             return False, "确认失败"
 
     # ---- helpers ----
@@ -460,13 +472,16 @@ class DutTestThread(QThread):
                 "total": summary["total"],
                 "status": "completed" if summary["fail"] == 0 else "failed",
             })
-            # 逐条保存 case 结果（带标签）
-            for cn in summary.get("pass_list", []):
+            # 逐条保存 case 结果（带标签、失败原因、耗时）；同 case 重复上报时保留最后一次
+            by_case = {}
+            for rec in self._case_records:
+                by_case[rec["case"]] = rec
+            for cn, rec in by_case.items():
                 label = self.config_svc.get_case_label(cn)
-                self.result_store.save_case_result(run_id, cn, case_label=label, result="pass")
-            for cn in summary.get("fail_list", []):
-                label = self.config_svc.get_case_label(cn)
-                self.result_store.save_case_result(run_id, cn, case_label=label, result="fail")
+                self.result_store.save_case_result(
+                    run_id, cn, case_label=label, result=rec["result"],
+                    fail_reason=rec["detail"] if rec["result"] == "fail" else "",
+                    duration_ms=int(rec.get("duration", 0) * 1000))
         except Exception as e:
             self.log_signal.emit(self.dut_ip, f"保存结果失败: {e}")
         self.log_signal.emit(self.dut_ip,
@@ -478,12 +493,13 @@ class DutTestThread(QThread):
 class TestManager(QObject):
     """管理多个 DutTestThread"""
 
-    all_finished_signal = pyqtSignal()
+    all_finished_signal = pyqtSignal(dict)
 
     def __init__(self):
         super().__init__()
         self._threads: Dict[str, DutTestThread] = {}
         self._batch_ips: List[str] = []
+        self._summaries: Dict[str, dict] = {}
 
     def start_test(self, dut_ip: str, **kwargs):
         thread = DutTestThread(dut_ip, **kwargs)
@@ -495,6 +511,7 @@ class TestManager(QObject):
                     platform_dir: str, enabled_cases: List[str],
                     ssh_cred: dict, write_oem: bool = False):
         self._batch_ips = list(dut_ips)
+        self._summaries = {}
         for ip in dut_ips:
             self.start_test(ip, platform_name=platform_name,
                            platform_dir=platform_dir,
@@ -510,16 +527,18 @@ class TestManager(QObject):
             self._threads[dut_ip].set_interaction_result(value)
 
     def _on_thread_finished(self, dut_ip: str, summary: dict):
+        self._summaries[dut_ip] = summary
         # P1-3 fix: 清理已完成的线程
         if dut_ip in self._threads:
             t = self._threads[dut_ip]
             if not t.isRunning():
                 t.wait(1000)
                 t.deleteLater()
-        # 检查当前批次是否全部完成
-        all_done = all(
-            ip not in self._threads or not self._threads[ip].isRunning()
-            for ip in self._batch_ips)
+        # 用 summary 是否到齐判断，而不是 isRunning：信号发出后线程还要收尾，
+        # 按 isRunning 判断最后一条可能永远等不到 all_finished
+        all_done = all(ip in self._summaries for ip in self._batch_ips)
         if all_done and self._batch_ips:
-            self.all_finished_signal.emit()
+            summaries = dict(self._summaries)
+            self.all_finished_signal.emit(summaries)
+            self._summaries.clear()
             self._batch_ips = []
