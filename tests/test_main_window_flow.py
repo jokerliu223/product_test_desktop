@@ -125,6 +125,17 @@ class TestStartTestsGate(unittest.TestCase):
                       self.win.status_bar.currentMessage())
         self.assertEqual(len(self.starts), 1)
 
+    def test_oem_profile_passed_to_execution_panel(self):
+        # 写入OEM 时选中的模板名必须一路传到执行面板（不能半路丢失）
+        self.devices = [{"ip": "1.1.1.1", "dts_type": TARGET,
+                         "chip_type": "bm1688", "ssh_ok": True}]
+        MainWindow._oem_confirmer = lambda target: True
+        self.win._start_tests([], True, "SE13_default")
+
+        self.assertEqual(len(self.starts), 1)
+        self.assertTrue(self.starts[0][5])          # write_oem
+        self.assertEqual(self.starts[0][6], "SE13_default")
+
     # ---- DTS 正常提示 ----
 
     def test_all_match_notifies_ok_and_starts(self):

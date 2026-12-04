@@ -6,6 +6,7 @@
 3. 脚本带 PASS 哨兵，执行器才能判定成功。
 """
 import os
+import subprocess
 import unittest
 
 from app.models.config_service import ConfigService
@@ -19,7 +20,7 @@ SE13_CONFIG = os.path.join(PLATFORMS, "SE13", "config")
 # 由脚本执行、必须真实输出配置哨兵的 case（否则执行器永远判 timeout/fail）
 SENTINEL_CASES = ["rs232_check", "rs485_check", "eth_check", "usb_check",
                   "emmc_check", "drive_check", "ssd_check", "4g_check",
-                  "wifi_check", "audio_check"]
+                  "wifi_check", "audio_check", "phoenix_check"]
 
 
 def _emits_flag(text: str, flag: str) -> bool:
@@ -116,6 +117,7 @@ class TestSe13SentinelFlags(unittest.TestCase):
         "4g_check": "test_4g_modem.sh",
         "wifi_check": "test_wifi.sh",
         "audio_check": "check_audio_all.sh",
+        "phoenix_check": "test_phoenix.sh",
     }
 
     def test_key_interface_flags_present(self):
@@ -130,6 +132,31 @@ class TestSe13SentinelFlags(unittest.TestCase):
                 self.assertTrue(
                     _emits_flag(text, flag),
                     "%s: 哨兵 %s 未在 %s 中输出" % (case_name, flag, script))
+
+
+class TestSe13PhoenixScript(unittest.TestCase):
+    """Phoenix 端子（CAN ↔ RS232/RS485 互转）脚本与默认开关"""
+
+    SCRIPT = os.path.join(SCRIPTS, "test_phoenix.sh")
+
+    def test_script_exists_and_emits_sentinels(self):
+        self.assertTrue(os.path.exists(self.SCRIPT), self.SCRIPT)
+        with open(self.SCRIPT, encoding="utf-8") as fh:
+            text = fh.read()
+        self.assertTrue(_emits_flag(text, "QA_PASS_PHOENIX"))
+        self.assertTrue(_emits_flag(text, "QA_FAIL_PHOENIX"))
+
+    def test_script_syntax(self):
+        result = subprocess.run(["sh", "-n", self.SCRIPT],
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE)
+        self.assertEqual(result.returncode, 0,
+                         result.stderr.decode("utf-8", "replace"))
+
+    def test_disabled_by_default(self):
+        # 与 Web 默认一致：需接好端子跳线后由操作员手动启用
+        svc = ConfigService(os.path.join(PLATFORMS, "SE13"))
+        self.assertFalse(svc.get_test_cases()["phoenix_check"])
 
 
 class TestSe13HardwarePolicy(unittest.TestCase):

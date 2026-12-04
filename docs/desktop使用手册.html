@@ -276,6 +276,7 @@ pre.mermaid { background: transparent; padding: 0; }
     <a href="#s-73-dts-目录platformsconfigdtscatalogini" class="toc-h3">7.3 DTS 目录（`platforms/&lt;平台&gt;/config/dts_catalog.ini`）</a>
     <a href="#s-74-se13-网络脚本说明" class="toc-h3">7.4 SE13 网络脚本说明</a>
     <a href="#s-75-se13-硬件策略" class="toc-h3">7.5 SE13 硬件策略</a>
+    <a href="#s-76-oem-写入模板platformsoemini" class="toc-h3">7.6 OEM 写入模板（`platforms/&lt;平台&gt;/oem/*.ini`）</a>
     <a href="#s-八常见问题">八、常见问题</a>
     <a href="#s-九windows-打包">九、Windows 打包</a>
     <a href="#s-91-环境" class="toc-h3">9.1 环境</a>
@@ -386,6 +387,7 @@ pre.mermaid { background: transparent; padding: 0; }
 DO2 (Pin180) ──→ DI2 (Pin186)
 RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <blockquote>⚠️ <strong>RTC 电池测试前务必断开所有跳线</strong>，防止端子反向供电。</blockquote>
+<p><strong>Phoenix 端子测试（<code>phoenix_check</code>）</strong>：<code>test_phoenix.sh</code> 通过 Phoenix 端子把 CAN 与 RS232（<code>/dev/ttyS4</code>）、RS485（<code>/dev/ttyS2</code>）互连，验证 CAN→232/485 与 232/485→CAN 双向收发（按串口/CAN 收包字节数判定）。该用例默认<strong>关闭</strong>，接好跳线/转换器后由操作员在「外设自动检查」中勾选；通过输出 <code>QA_PASS_PHOENIX</code>，失败输出 <code>QA_FAIL_PHOENIX</code>。</p>
 <h3 id="s-35-dut-端要求">3.5 DUT 端要求</h3>
 <ul>
 <li>出厂系统已烧录，SSH 服务开启（默认 <code>linaro</code> / <code>linaro</code>）。</li>
@@ -531,7 +533,7 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <blockquote>SE13 音频为<strong>片内回环</strong>（<code>group1_loopback</code> / <code>group2_loopback</code>），<code>check_audio_all.sh</code> 依次跑 case_a + case_b，用 8ch 参考音频比对，约 30s，不需要外接耳麦。</blockquote>
 <ul>
 <li><strong>全选 / 取消全选</strong>：工具栏按钮。</li>
-<li><strong>写入OEM</strong>：SE13 默认关闭（OEM/SN/MAC 由 <code>burn_oem</code> 统一写入，需 profile 参数，桌面端暂未接入）；SE9 首次测试或更换 eMMC 后勾选。</li>
+<li><strong>写入OEM</strong>：SE13 默认关闭。勾选后需在右侧「模板」下拉框选择 <code>platforms/SE13/oem/*.ini</code>（默认 <code>SE13_default</code>），程序按模板逐项执行 <code>./burn_oem.sh <key> <value></code>；<code>DTS_TYPE</code> 会自动同步为「DTS配置」当前目标。模板值仅为占位，量产前必须按实际产品确认。SE9 首次测试或更换 eMMC 后勾选（SE9 暂无 OEM 模板，勾选后会提示「未选择 OEM 配置模板」）。</li>
 <li>勾选「写入OEM」且已配置 DTS 时会提示：<code>burn_oem</code> 与 <code>dts_tool</code> 写同一地址，可能覆盖 DTS。</li>
 </ul>
 <h3 id="s-46-开始测试">4.6 开始测试</h3>
@@ -625,7 +627,13 @@ case_timeout = 120
 exec_cmd = "./check_audio_all.sh"
 pass_flag = QA_PASS_AUDIO
 fail_flag = QA_FAIL_AUDIO
-case_timeout = 180</code></pre>
+case_timeout = 180
+
+[PHOENIX]
+exec_cmd = "./test_phoenix.sh"
+pass_flag = QA_PASS_PHOENIX
+fail_flag = QA_FAIL_PHOENIX
+case_timeout = 120</code></pre>
 <h3 id="s-73-dts-目录platformsconfigdtscatalogini">7.3 DTS 目录（<code>platforms/<平台>/config/dts_catalog.ini</code>）</h3>
 <pre><code>[se13v1]
 cv84x6 = 8G,16G,24G,32G,64G</code></pre>
@@ -640,6 +648,23 @@ cv84x6 = 8G,16G,24G,32G,64G</code></pre>
 <ul>
 <li><strong>选中</strong>的 4G / WiFi / SSD / U 盘测试，硬件缺失 → FAIL。</li>
 <li>空 NVMe SSD → 自动分区 + <code>mkfs.ext4</code>（<strong>数据会被清空</strong>），随后挂载读写测试。</li>
+</ul>
+<h3 id="s-76-oem-写入模板platformsoemini">7.6 OEM 写入模板（<code>platforms/<平台>/oem/*.ini</code>）</h3>
+<pre><code># platforms/SE13/oem/SE13_default.ini
+[default]
+PRODUCT_TYPE = 0x12
+MODULE_TYPE = SE13
+VENDER = SOPHGO
+DTS_TYPE = cv84x6_se13v1_32G
+HW_VERSION = V1
+PRODUCT = SE13
+CHIP = CV84X6</code></pre>
+<ul>
+<li>文件名（不含 <code>.ini</code>）即界面「模板」下拉框的选项；切换平台时自动重新扫描该目录。</li>
+<li>解析时跳过空行、<code>#</code>/<code>;</code> 注释和 <code>[section]</code> 行，其余按 <code>key = value</code> 顺序逐项执行 <code>./burn_oem.sh <key> <value></code>；全部返回 <code>QA_PASS_OEM</code> 才判 PASS，失败项会连同原因写入结果详情。</li>
+<li>勾选「写入OEM」才能选择模板；未选择模板（或平台无模板）时执行器直接判 FAIL：「未选择 OEM 配置模板」。</li>
+<li><strong><code>DTS_TYPE</code> 自动同步</strong>：已配置 DTS 目标时，程序用该目标覆盖模板的 <code>DTS_TYPE</code>，保证 OEM 与 DTS 两个入口写入的值一致。</li>
+<li><code>SE13_default.ini</code> 中的值<strong>只是占位模板</strong>，产线必须按实际产品确认 <code>PRODUCT_TYPE</code> / <code>MODULE_TYPE</code> / <code>VENDER</code> / <code>HW_VERSION</code> / <code>PRODUCT</code> / <code>CHIP</code> 后再量产使用。</li>
 </ul>
 <hr>
 <h2 id="s-八常见问题">八、常见问题</h2>

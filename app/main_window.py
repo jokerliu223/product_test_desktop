@@ -181,7 +181,8 @@ class MainWindow(QMainWindow):
                 self.device_scan.set_dts_target(
                     self.result_store.get_setting(key, ""))
 
-    def _start_tests(self, enabled_cases: list, write_oem: bool):
+    def _start_tests(self, enabled_cases: list, write_oem: bool,
+                     oem_profile: str = ""):
         ips = self.device_scan.selected_ips()
         ssh_cred = self.device_scan.ssh_cred()
         platform = self.platform_combo.currentText()
@@ -241,7 +242,8 @@ class MainWindow(QMainWindow):
                     return
 
         self.test_execution.start(ips, platform, platform_dir,
-                                  enabled_cases, ssh_cred, write_oem)
+                                  enabled_cases, ssh_cred, write_oem,
+                                  oem_profile)
 
     # ---- DTS 比对 / 配置流程 ----
 

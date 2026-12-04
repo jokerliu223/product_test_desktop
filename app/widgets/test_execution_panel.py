@@ -75,7 +75,8 @@ class TestExecutionPanel(QWidget):
         self._platform_dir = platform_dir
 
     def start(self, ips: list, platform: str, platform_dir: str,
-              enabled_cases: list, ssh_cred: dict, write_oem: bool):
+              enabled_cases: list, ssh_cred: dict, write_oem: bool,
+              oem_profile: str = ""):
         if not ips:
             QMessageBox.warning(self, "提示", "请先扫描并选择至少一台设备")
             return
@@ -90,7 +91,8 @@ class TestExecutionPanel(QWidget):
             self._add_dut_widget(ip, total_cases)
 
         self._manager.start_tests(ips, platform, platform_dir,
-                                  enabled_cases, ssh_cred, write_oem)
+                                  enabled_cases, ssh_cred, write_oem,
+                                  oem_profile)
 
         # 连接信号 (每个 thread 独立)
         for ip, thread in self._manager._threads.items():

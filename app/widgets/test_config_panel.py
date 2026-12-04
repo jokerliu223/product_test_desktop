@@ -2,7 +2,7 @@
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QCheckBox, QPushButton, QLabel,
-    QScrollArea, QFrame,
+    QScrollArea, QFrame, QComboBox,
 )
 from PyQt5.QtCore import pyqtSignal
 
@@ -10,12 +10,14 @@ from ..models.config_service import ConfigService
 
 
 class TestConfigPanel(QWidget):
-    test_start_requested = pyqtSignal(list, bool)  # (enabled_cases, write_oem)
+    # (enabled_cases, write_oem, oem_profile)
+    test_start_requested = pyqtSignal(list, bool, str)
 
     def __init__(self):
         super().__init__()
         self.config_svc = None
         self._checkboxes = {}
+        self._oem_profiles = []
         self._setup_ui()
 
     def _setup_ui(self):
@@ -50,6 +52,14 @@ class TestConfigPanel(QWidget):
         self.chk_write_oem = QCheckBox("写入OEM")
         self.chk_write_oem.setToolTip("首次测试或更换eMMC后必须勾选")
         btn_row.addWidget(self.chk_write_oem)
+        btn_row.addWidget(QLabel("模板:"))
+        self.oem_combo = QComboBox()
+        self.oem_combo.setMinimumWidth(140)
+        self.oem_combo.setToolTip("选择 platforms/<平台>/oem/ 下的 OEM 配置模板")
+        self.oem_combo.setEnabled(False)
+        btn_row.addWidget(self.oem_combo)
+        # 只有勾选写入OEM 才允许选模板，避免误以为会写入
+        self.chk_write_oem.stateChanged.connect(self._update_oem_enabled)
         btn_row.addStretch()
         btn_start = QPushButton("开始测试")
         btn_start.setMinimumHeight(36)
@@ -60,7 +70,28 @@ class TestConfigPanel(QWidget):
 
     def set_platform(self, name: str, platform_dir: str):
         self.config_svc = ConfigService(platform_dir)
+        self._populate_oem_profiles()
         self._build_groups(name)
+
+    def _populate_oem_profiles(self):
+        """切换平台时重建模板列表；当前选择能保留就保留"""
+        previous = self.oem_combo.currentData()
+        self.oem_combo.clear()
+        self._oem_profiles = (self.config_svc.get_oem_profiles()
+                              if self.config_svc else [])
+        for profile in self._oem_profiles:
+            self.oem_combo.addItem(profile, profile)
+        if not self._oem_profiles:
+            self.oem_combo.addItem("无OEM模板")
+        else:
+            idx = self.oem_combo.findData(previous)
+            if idx >= 0:
+                self.oem_combo.setCurrentIndex(idx)
+        self._update_oem_enabled()
+
+    def _update_oem_enabled(self):
+        self.oem_combo.setEnabled(
+            bool(self._oem_profiles) and self.chk_write_oem.isChecked())
 
     def _build_groups(self, platform_name: str):
         # 清空
@@ -128,4 +159,6 @@ class TestConfigPanel(QWidget):
         for cn, cb in self._checkboxes.items():
             if cb.isChecked():
                 cases.append(cn)
-        self.test_start_requested.emit(cases, self.chk_write_oem.isChecked())
+        profile = self.oem_combo.currentData() or ""
+        self.test_start_requested.emit(
+            cases, self.chk_write_oem.isChecked(), profile)

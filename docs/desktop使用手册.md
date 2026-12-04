@@ -127,6 +127,8 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)
 
 > ⚠️ **RTC 电池测试前务必断开所有跳线**，防止端子反向供电。
 
+**Phoenix 端子测试（`phoenix_check`）**：`test_phoenix.sh` 通过 Phoenix 端子把 CAN 与 RS232（`/dev/ttyS4`）、RS485（`/dev/ttyS2`）互连，验证 CAN→232/485 与 232/485→CAN 双向收发（按串口/CAN 收包字节数判定）。该用例默认**关闭**，接好跳线/转换器后由操作员在「外设自动检查」中勾选；通过输出 `QA_PASS_PHOENIX`，失败输出 `QA_FAIL_PHOENIX`。
+
 ### 3.5 DUT 端要求
 
 - 出厂系统已烧录，SSH 服务开启（默认 `linaro` / `linaro`）。
@@ -296,7 +298,7 @@ SE9 同一版本组下有 `bm1688` / `cv186ah` 两种芯片，因此为**左中�
 > SE13 音频为**片内回环**（`group1_loopback` / `group2_loopback`），`check_audio_all.sh` 依次跑 case_a + case_b，用 8ch 参考音频比对，约 30s，不需要外接耳麦。
 
 - **全选 / 取消全选**：工具栏按钮。
-- **写入OEM**：SE13 默认关闭（OEM/SN/MAC 由 `burn_oem` 统一写入，需 profile 参数，桌面端暂未接入）；SE9 首次测试或更换 eMMC 后勾选。
+- **写入OEM**：SE13 默认关闭。勾选后需在右侧「模板」下拉框选择 `platforms/SE13/oem/*.ini`（默认 `SE13_default`），程序按模板逐项执行 `./burn_oem.sh <key> <value>`；`DTS_TYPE` 会自动同步为「DTS配置」当前目标。模板值仅为占位，量产前必须按实际产品确认。SE9 首次测试或更换 eMMC 后勾选（SE9 暂无 OEM 模板，勾选后会提示「未选择 OEM 配置模板」）。
 - 勾选「写入OEM」且已配置 DTS 时会提示：`burn_oem` 与 `dts_tool` 写同一地址，可能覆盖 DTS。
 
 ### 4.6 开始测试
@@ -423,6 +425,12 @@ exec_cmd = "./check_audio_all.sh"
 pass_flag = QA_PASS_AUDIO
 fail_flag = QA_FAIL_AUDIO
 case_timeout = 180
+
+[PHOENIX]
+exec_cmd = "./test_phoenix.sh"
+pass_flag = QA_PASS_PHOENIX
+fail_flag = QA_FAIL_PHOENIX
+case_timeout = 120
 ```
 
 ### 7.3 DTS 目录（`platforms/<平台>/config/dts_catalog.ini`）
@@ -444,6 +452,26 @@ cv84x6 = 8G,16G,24G,32G,64G
 
 - **选中**的 4G / WiFi / SSD / U 盘测试，硬件缺失 → FAIL。
 - 空 NVMe SSD → 自动分区 + `mkfs.ext4`（**数据会被清空**），随后挂载读写测试。
+
+### 7.6 OEM 写入模板（`platforms/<平台>/oem/*.ini`）
+
+```ini
+# platforms/SE13/oem/SE13_default.ini
+[default]
+PRODUCT_TYPE = 0x12
+MODULE_TYPE = SE13
+VENDER = SOPHGO
+DTS_TYPE = cv84x6_se13v1_32G
+HW_VERSION = V1
+PRODUCT = SE13
+CHIP = CV84X6
+```
+
+- 文件名（不含 `.ini`）即界面「模板」下拉框的选项；切换平台时自动重新扫描该目录。
+- 解析时跳过空行、`#`/`;` 注释和 `[section]` 行，其余按 `key = value` 顺序逐项执行 `./burn_oem.sh <key> <value>`；全部返回 `QA_PASS_OEM` 才判 PASS，失败项会连同原因写入结果详情。
+- 勾选「写入OEM」才能选择模板；未选择模板（或平台无模板）时执行器直接判 FAIL：「未选择 OEM 配置模板」。
+- **`DTS_TYPE` 自动同步**：已配置 DTS 目标时，程序用该目标覆盖模板的 `DTS_TYPE`，保证 OEM 与 DTS 两个入口写入的值一致。
+- `SE13_default.ini` 中的值**只是占位模板**，产线必须按实际产品确认 `PRODUCT_TYPE` / `MODULE_TYPE` / `VENDER` / `HW_VERSION` / `PRODUCT` / `CHIP` 后再量产使用。
 
 ---
 

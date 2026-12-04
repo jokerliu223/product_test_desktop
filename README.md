@@ -134,6 +134,8 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)  串口回环
 | DO1 | GPIO5 | 485 | 176 | → DI1 |
 | DO2 | GPIO1 | 481 | 180 | → DI2 |
 
+**Phoenix 端子测试（`phoenix_check`）**：`test_phoenix.sh` 通过 Phoenix 端子把 CAN 与 RS232（`/dev/ttyS4`）、RS485（`/dev/ttyS2`）互连，先由 CAN 发帧、校验 232/485 收到的字节数，再由 232/485 发数据、校验 CAN 收包数，覆盖双向收发。该用例默认**关闭**（`test_case_config.ini` 中 `phoenix_check = 0`），接好端子跳线/转换器后由操作员在「外设自动检查」中勾选；通过输出 `QA_PASS_PHOENIX`，失败输出 `QA_FAIL_PHOENIX`。
+
 ### 3.4 DTS 配置流程
 
 DTS 类型决定 DUT 该烧录哪一份设备树，测试前必须先选对。
@@ -156,13 +158,34 @@ DTS 类型决定 DUT 该烧录哪一份设备树，测试前必须先选对。
 
 ### 3.5 SE13 平台说明
 
-- `platforms/SE13/scripts/` **只包含接口功能测试脚本**（21 个，含音频回环 `check_audio_all.sh` / `check_audio_loopback.sh`），不含性能/稳定性压测脚本，目录自包含（公共函数已内联，不再引用 `test_common.sh`）。
+- `platforms/SE13/scripts/` **只包含接口功能测试脚本**（22 个，含 Phoenix 端子 `test_phoenix.sh` 与音频回环 `check_audio_all.sh` / `check_audio_loopback.sh`），不含性能/稳定性压测脚本，目录自包含（公共函数已内联，不再引用 `test_common.sh`）。
 - **eth1（固定 `192.168.150.1`）**：单台直连调试时使用，PC 侧固定 `192.168.150.223`，脚本经该链路完成上传与 SSH 执行。
 - **eth0（DHCP）**：批量产线测试时使用，必须接入产线路由器并取得同网段的局域网 IP（如 `192.168.1.x`），否则无法扫描/上传。
 - 默认启用的测试项见 `platforms/SE13/config/test_case_config.ini`（USB / SSD / 网络 / eMMC / 4G / WiFi / 音频等接口项）。
 - **音频回环（audio_check）**：`check_audio_all.sh` 依次执行 case_a（group1 mux）与 case_b（group2 直连），使用 `audio_test/ref/promise_16k_32bit_8ch_12s.wav` 参考音频做片内播放+录音比对，无需外接耳麦；总耗时约 30s。
 - **选中即要求硬件在位（缺失判 FAIL）**：桌面端只执行被勾选/启用的用例；一旦用例被选中，4G 模块、WiFi 网卡、SSD、USB 存储等硬件缺失即判 **FAIL**（通常为接口识别问题），不再以 SKIP 放过。
 - **SSD 裸盘会被自动分区/格式化**：`test_ssd.sh` 检测到无分区的 NVMe 裸盘时，会自动 `fdisk` 分区并 `mkfs.ext4` 格式化 `/dev/nvme0n1p1`，**该 SSD 上原有数据会被清空**；分区/格式化失败记录 FAIL 及原因。
+
+### 3.6 OEM 信息模板（SE13）
+
+SE13 的 OEM/SN/MAC 由 `burn_oem` 一次性写入。模板放在 `platforms/<平台>/oem/*.ini`，文件名（不含 `.ini`）即界面下拉框里的模板名：
+
+```ini
+# platforms/SE13/oem/SE13_default.ini
+[default]
+PRODUCT_TYPE = 0x12
+MODULE_TYPE = SE13
+VENDER = SOPHGO
+DTS_TYPE = cv84x6_se13v1_32G
+HW_VERSION = V1
+PRODUCT = SE13
+CHIP = CV84X6
+```
+
+- 解析规则：跳过空行、`#` 注释和 `[section]` 行，其余按 `key = value` 顺序读取；每项执行一次 `./burn_oem.sh <key> <value>`，全部返回 `QA_PASS_OEM` 才算通过，任一失败会在结果详情中列出键名与原因。
+- 界面操作：勾选「写入OEM」后，「模板」下拉框才会启用；未选择模板直接开始时执行器会报「未选择 OEM 配置模板」。
+- **`DTS_TYPE` 自动同步**：若已在「DTS配置」中选定目标，程序会用该目标覆盖模板里的 `DTS_TYPE`（键名大小写不敏感），避免烧完 OEM 后设备 DTS 被改回模板值。
+- **模板值仅为占位**：`SE13_default.ini` 中的 `PRODUCT_TYPE` / `MODULE_TYPE` / `VENDER` / `HW_VERSION` / `PRODUCT` / `CHIP` 必须由产线按实际产品确认后使用，禁止直接照抄。SE9 目前没有 OEM 模板，勾选「写入OEM」会因未选择模板而失败。
 
 ---
 
@@ -221,10 +244,10 @@ DTS 类型决定 DUT 该烧录哪一份设备树，测试前必须先选对。
 │ ☑ 以太网  ☐ 4G  ☐ 5G  ☐ WiFi    │
 └──────────────────────────────────┘
 
-☑ 写入OEM                    [ 开始测试 ]
+☑ 写入OEM  模板: [SE13_default ▾]        [ 开始测试 ]
 ```
 
-- **写入OEM**：默认不勾选。SE13 的 OEM/SN/MAC 由 `burn_oem` 一次性写入（需 profile 参数，桌面端暂未接入），请保持关闭；SE9 首次测试或更换 eMMC 后需勾选
+- **写入OEM**：默认不勾选。SE13 的 OEM/SN/MAC 由 `burn_oem` 按模板逐项写入：勾选后需在右侧「模板」下拉框选择 `platforms/SE13/oem/*.ini`（默认 `SE13_default`），`DTS_TYPE` 会自动同步为「DTS配置」当前目标；模板值仅为占位，量产前必须按实际产品确认。SE9 首次测试或更换 eMMC 后需勾选（SE9 暂无 OEM 模板）
 - **外设(人工)**：执行时弹出确认对话框，工人在设备端确认
 
 ### 4.4 执行测试
@@ -364,6 +387,7 @@ desktop/
 │   │   └── scripts/   ← 测试 bash 脚本
 │   └── SE13/
 │       ├── config/
+│       ├── oem/       ← OEM 写入模板 *.ini
 │       └── scripts/
 ├── build/
 │   └── product_test.spec    ← PyInstaller 配置
@@ -398,6 +422,7 @@ dist/
     ├── SE9/config/
     ├── SE9/scripts/
     ├── SE13/config/
+    ├── SE13/oem/
     └── SE13/scripts/
 ```
 

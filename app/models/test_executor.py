@@ -75,6 +75,26 @@ def ddr_verdict(actual: Optional[int], expected: Optional[int]) -> str:
     return "pass" if actual == expected else "fail"
 
 
+def build_oem_pairs(profile_pairs: List[tuple],
+                    dts_target: str = "") -> List[tuple]:
+    """OEM 模板对 → 实际写入对：DTS_TYPE 以当前 DTS 目标为准
+
+    DTS_TYPE 与「DTS配置」写同一 boot1 偏移（160）。若模板里的值与选中的
+    DTS 目标不同，烧完 OEM 后设备 DTS 会被改回模板值，且与扫描表/比对结果
+    矛盾。因此只要选了 DTS 目标，就用它覆盖模板中的 DTS_TYPE（键名大小写
+    不敏感），其余键原样保留。
+    """
+    if not dts_target:
+        return list(profile_pairs)
+    pairs = []
+    for key, value in profile_pairs:
+        if key.upper() == "DTS_TYPE":
+            pairs.append((key, dts_target))
+        else:
+            pairs.append((key, value))
+    return pairs
+
+
 def is_case_skipped(platform: str, case_name: str) -> bool:
     """该平台上该 case 是否整体跳过（SE13: SN/MAC 由 burn_oem 统一写入）"""
     return ((platform or "").upper() == "SE13"
@@ -373,7 +393,49 @@ class DutTestThread(QThread):
         if not self.write_oem:
             self._emit_case_result("burn_oem", "skip", "未启用写入OEM", 0)
             return True
-        return self._exec_script("burn_oem", work_dir)
+
+        if not self.oem_profile:
+            self._emit_case_result("burn_oem", "fail", "未选择 OEM 配置模板", 0)
+            return False
+
+        pairs = self.config_svc.get_oem_pairs(self.oem_profile)
+        if not pairs:
+            self._emit_case_result(
+                "burn_oem", "fail",
+                "OEM 配置模板为空或不存在: %s" % self.oem_profile, 0)
+            return False
+
+        # 模板里的 DTS_TYPE 必须跟当前选中的 DTS 目标一致，见 build_oem_pairs
+        dts_target = self.result_store.get_setting(
+            "dts_target_%s" % self.platform_name, "")
+        pairs = build_oem_pairs(pairs, dts_target)
+
+        duration = 0.0
+        failures = []
+        for key, value in pairs:
+            result = self.runner.run_ssh(
+                self.ssh, "burn_oem", work_dir=work_dir,
+                extra_args="%s %s" % (key, value))
+            duration += result.get("duration", 0)
+            if result["result"] != "pass":
+                failures.append("%s: %s" % (key, self._oem_fail_reason(result)))
+
+        if failures:
+            self._emit_case_result("burn_oem", "fail",
+                                   "；".join(failures), duration)
+            return False
+
+        self._emit_case_result("burn_oem", "pass", "", duration)
+        return True
+
+    @staticmethod
+    def _oem_fail_reason(result: dict) -> str:
+        """从单次 burn_oem 输出提取失败原因；提取不到时退回执行结果"""
+        output = result.get("output", "") or ""
+        lines = [line.strip() for line in output.split("\n") if line.strip()]
+        hits = [line for line in lines
+                if "QA_FAIL" in line or "fail" in line.lower()]
+        return hits[-1] if hits else (result.get("result") or "失败")
 
     def _handle_interactive(self, case_name: str, label: str) -> tuple:
         self.interaction_signal.emit(self.dut_ip, case_name,
@@ -509,14 +571,16 @@ class TestManager(QObject):
 
     def start_tests(self, dut_ips: List[str], platform_name: str,
                     platform_dir: str, enabled_cases: List[str],
-                    ssh_cred: dict, write_oem: bool = False):
+                    ssh_cred: dict, write_oem: bool = False,
+                    oem_profile: str = ""):
         self._batch_ips = list(dut_ips)
         self._summaries = {}
         for ip in dut_ips:
             self.start_test(ip, platform_name=platform_name,
                            platform_dir=platform_dir,
                            enabled_cases=enabled_cases,
-                           ssh_cred=ssh_cred, write_oem=write_oem)
+                           ssh_cred=ssh_cred, write_oem=write_oem,
+                           oem_profile=oem_profile)
 
     def stop_all(self):
         for t in self._threads.values():

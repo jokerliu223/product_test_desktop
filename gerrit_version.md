@@ -15,6 +15,8 @@
 | REQ-003 | SE13 平台与 Web 版对齐（测试项/分组/脚本/配置/哨兵），只保留接口测试脚本 | ✅ |
 | REQ-004 | 桌面版可完全离线运行；移除内网信息；选中但缺失的硬件判 FAIL；空 SSD 自动分区+格式化 | ✅ |
 | REQ-005 | SE13 网络测试适配桌面拓扑：eth1 上传链路只读，eth0 自动配置可用局域网 IP 并在退出时恢复 | ✅ |
+| REQ-006 | Phoenix 端子测试对齐 Web：新增 `test_phoenix.sh`（CAN ↔ RS232/RS485 双向），默认关闭，哨兵 `QA_PASS_PHOENIX` / `QA_FAIL_PHOENIX` | ✅ |
+| REQ-007 | OEM 模板机制：`platforms/<平台>/oem/*.ini`、界面模板下拉框、逐项 `burn_oem.sh <key> <value>`、`DTS_TYPE` 跟随 DTS 目标 | ✅ |
 
 ---
 
@@ -52,7 +54,7 @@
   - `ddr_size_check` 增加「实际 DDR vs `DTS_TYPE` 容量」比对，`emmc_64G` 等非 DDR 容量判 SKIP；
   - `upload_test_files` 前置、`remove_test_files` 后置；
   - SE13 跳过 `burn_sn` / `burn_mac`（由 `burn_oem` 统一写入）。
-- `platforms/SE13/`：接口脚本 21 个（内联公共库、自动 sudo，无 `lib/` 依赖）；`[AUDIO]` 使用 `check_audio_all.sh`（case_a+case_b）+ `audio_test/ref/promise_16k_32bit_8ch_12s.wav`，SE13 真机实测 membership 1.000；`script_cmd_cfg.ini` 与 `[SE13_interface_test]` 对齐 Web。
+- `platforms/SE13/`：接口脚本 22 个（含 `test_phoenix.sh`，内联公共库、自动 sudo，无 `lib/` 依赖）；`[AUDIO]` 使用 `check_audio_all.sh`（case_a+case_b）+ `audio_test/ref/promise_16k_32bit_8ch_12s.wav`，SE13 真机实测 membership 1.000；`script_cmd_cfg.ini` 与 `[SE13_interface_test]` 对齐 Web。
 - 删除全部性能/压测脚本与 `test_common.sh`，只保留接口测试。
 
 ### 3. 离线与清理
@@ -81,14 +83,42 @@
 - 退出（正常 / 错误 / SIGINT / SIGTERM）删除临时静态 IP 并复核；删除失败判 FAIL。
 - 去掉「无默认网关直接 FAIL」的旧逻辑。
 
+### 6. Phoenix 端子与 OEM 模板（2026-12-04）
+
+#### 6.1 Phoenix 端子测试（对齐 Web）
+
+| 文件 | 说明 |
+|------|------|
+| `platforms/SE13/scripts/test_phoenix.sh` | 从 Web 端同步：配置 UART2（RS485，`ttyS2`）/ UART4（RS232，`ttyS4`）/ CAN，验证 CAN→232/485 与 232/485→CAN 双向收发，输出 `QA_PASS_PHOENIX` / `QA_FAIL_PHOENIX` |
+| `platforms/SE13/config/script_cmd_cfg.ini` | 新增 `[PHOENIX]`（`case_timeout = 120`） |
+| `platforms/SE13/config/test_case_config.ini` | 新增 `phoenix_check = 0`（与 Web 一致，默认关闭，操作员接好端子跳线后启用） |
+| `tests/test_se13_platform.py` | `phoenix_check` 纳入哨兵/关键用例校验；新增脚本存在、双哨兵、`sh -n` 语法与默认关闭测试 |
+
+`CASE_TO_SECTION` 原有 `phoenix_check -> PHOENIX` 映射直接复用。**未修改** RS232/RS485 脚本（桌面版本已带 QA 哨兵）。
+
+#### 6.2 OEM 模板机制
+
+| 文件 | 说明 |
+|------|------|
+| `platforms/SE13/oem/SE13_default.ini` | 7 项 key=value 模板；注释明确为占位值，量产前须按实际产品确认 |
+| `app/models/config_service.py` | `get_oem_profiles()` 列出 `oem/*.ini` 名；`get_oem_pairs()` 按行解析，跳过空行/`#`/`;`/`[section]` |
+| `app/widgets/test_config_panel.py` | 「写入OEM」右侧新增模板下拉框；仅勾选写入OEM 且存在模板时可用；信号改为 `(cases, write_oem, oem_profile)` |
+| `app/main_window.py` → `TestExecutionPanel.start` → `TestManager.start_tests` → `DutTestThread` | 模板名全程透传，保留默认参数兼容旧调用 |
+| `app/models/test_executor.py` | `_handle_burn_oem` 逐项执行 `run_ssh(..., extra_args="KEY VALUE")`；未选模板/模板为空直接 FAIL；`build_oem_pairs()` 用当前 DTS 目标覆盖 `DTS_TYPE`（大小写不敏感），其余键原样保留；累计耗时，汇总失败键与原因 |
+| `tests/test_oem_profile.py` | 模板发现/解析、DTS 覆盖纯函数、执行器逐项调用与失败路径、UI 下拉框启用与信号（offscreen） |
+| `tests/test_main_window_flow.py` | 新增模板名透传到执行面板的回归 |
+
+- 「写入OEM」仍默认关闭；未选模板时执行器提示「未选择 OEM 配置模板」，不会无参调用 `burn_oem.sh`。
+- OEM 与 DTS 同写 boot1 offset 160：勾选写入OEM 且已配置 DTS 时仍保留原有互斥告警。
+
 ---
 
 ## 三、测试与验证
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **102/102 PASS** |
-| 修改脚本 `bash -n` | 全部通过 |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **117/117 PASS** |
+| 修改脚本 `bash -n` / `sh -n`（含 `test_phoenix.sh`） | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |
 | Windows GUI / exe | **未执行**（需 Windows 打包机） |
@@ -97,7 +127,7 @@
 
 ## 四、已知限制
 
-1. SE13 `burn_oem` 需要 `<name> <value>` 参数，桌面版暂无 profile 选择；`burn_oem` 默认关闭。
+1. SE13 `SE13_default.ini` 中的 OEM 字段为**占位模板**，`PRODUCT_TYPE` / `MODULE_TYPE` / `VENDER` / `HW_VERSION` / `PRODUCT` / `CHIP` 必须按实际产品确认；SE9 暂无 OEM 模板，勾选「写入OEM」会因未选择模板而 FAIL。
 3. 空 SSD 自动分区使用 MBR 风格 fdisk 交互；GPT 标签空盘可能提示不同，需真机确认。
 4. DTS 写入/重启路径仅通过 mock 与真机只读验证，正式发布前建议在牺牲板上执行一次完整写入。
 5. `pass_flag = 0x00000` 为 Web 原配置的宽松子串匹配（SE9/SE13 芯片检查）。
