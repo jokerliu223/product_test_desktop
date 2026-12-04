@@ -292,7 +292,7 @@ pre.mermaid { background: transparent; padding: 0; }
 
 <div id="main-content" contenteditable="true">
 
-<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-11-30</span> | <span id="doc-version">v1.1.0</span></div></h1>
+<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-04</span> | <span id="doc-version">v1.1.0</span></div></h1>
 <blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-11-30<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
 <hr>
 <h2 id="s-一产品介绍">一、产品介绍</h2>
@@ -337,7 +337,7 @@ pre.mermaid { background: transparent; padding: 0; }
 <tr><td>网线</td><td>N+1 根</td><td>N 台 DUT + PC</td></tr>
 <tr><td>HDMI 显示器 + 线</td><td>1 套</td><td>HDMI 接口测试（人工确认）</td></tr>
 <tr><td>U 盘（USB 3.0）</td><td>≥1 个</td><td>USB 存储测试（选中 usb_check 时必须有）</td></tr>
-<tr><td>3.5mm 耳麦</td><td>1 副</td><td>音频测试</td></tr>
+<tr><td>3.5mm 耳麦</td><td>1 副</td><td>SE9 音频测试（SE13 为片内回环，无需耳麦）</td></tr>
 <tr><td>NVMe SSD</td><td>1 块</td><td>SSD 测试（选中 drive_check 时必须有，<strong>会被分区格式化</strong>）</td></tr>
 <tr><td>4G/5G Dongle</td><td>各 1 个</td><td>无线测试（选中时必须有）</td></tr>
 <tr><td>母对母杜邦线</td><td>≥3 根</td><td>SE13 Phoenix 端子跳线</td></tr>
@@ -407,48 +407,100 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <p>DTS 类型决定 DUT 启动时使用哪份设备树，测试前必须先确认。</p>
 <h4 id="s-431-弹出时机">4.3.1 弹出时机</h4>
 <ul>
-<li><strong>切换平台</strong>时自动弹出（启动恢复平台不弹）。</li>
-<li>右上角 <strong>「DTS配置」</strong> 按钮可随时重开，无需重启软件。</li>
+<li>切换平台（SE9 ↔ SE13）时自动弹出；启动恢复上次平台不弹。</li>
+<li>右上角「DTS配置」按钮可随时重开，无需重启软件。</li>
+<li>取消不会清空已保存的目标值。</li>
 </ul>
-<h4 id="s-432-弹窗结构">4.3.2 弹窗结构</h4>
+<h4 id="s-432-se13-弹窗逻辑两栏">4.3.2 SE13 弹窗逻辑（两栏）</h4>
+<p>选择 SE13 后，弹窗为<strong>左右两栏</strong>：左侧版本组、右侧内存大小；SE13 只有 <code>cv84x6</code> 单芯片，因此没有芯片栏。</p>
+<div class="diagram">┌── DTS 配置 — SE13 ────────────────────────────────┐
+│ 选择 DTS 版本            │ 选择内存大小             │
+│  ┌──────────────────┐   │  ○ 8G                    │
+│  │ wevb             │   │  ● 16G                   │
+│  ├──────────────────┤   │  ○ 24G                   │
+│  │ se13v1    ←选中  │   │  ○ 32G                   │
+│  ├──────────────────┤   │  ○ 64G                   │
+│  │ sm13v1           │   │                          │
+│  └──────────────────┘   │                          │
+├───────────────────────────────────────────────────┤
+│ 目标 DTS：cv84x6_se13v1_16G          [取消] [确定] │
+└───────────────────────────────────────────────────┘</div>
+<p><strong>联动规则</strong>：</p>
+<ol>
+<li>未选左侧版本时，右侧容量列表为空且禁用（不能直接选容量）。</li>
+<li>选中版本后，右侧才出现该版本的容量集合：</li>
+</ol>
+<table>
+<tr><th>版本组</th><th>可选容量</th><th>说明</th></tr>
+<tr><td><code>wevb</code></td><td><code>emmc</code>、<code>emmc_64G</code></td><td>EVB/wevb 板，容量以 eMMC 规格表示</td></tr>
+<tr><td><code>se13v1</code></td><td><code>8G</code>、<code>16G</code>、<code>24G</code>、<code>32G</code>、<code>64G</code></td><td>SE13 量产板</td></tr>
+<tr><td><code>sm13v1</code></td><td><code>16G</code>、<code>24G</code>、<code>32G</code>、<code>64G</code></td><td>SM13 板</td></tr>
+</table>
+<ol>
+<li>目标类型串 = <code>cv84x6_<版本>_<容量></code>，底部实时预览；例如：</li>
+<li><code>wevb</code> + <code>emmc</code> → <code>cv84x6_wevb_emmc</code></li>
+<li><code>se13v1</code> + <code>32G</code> → <code>cv84x6_se13v1_32G</code></li>
+<li><code>sm13v1</code> + <code>16G</code> → <code>cv84x6_sm13v1_16G</code></li>
+<li>点「确定」后按平台保存（<code>dts_target_SE13</code>）；再次切回 SE13 会预填上次选择。</li>
+<li>点「取消」保留原目标值，不阻断平台切换。</li>
+</ol>
+<p><strong>比对与写入规则</strong>：</p>
+<ol>
+<li>设备当前 DTS 可能带 <code>config-</code> 前缀（如 <code>config-cv84x6_wevb_emmc</code>），程序会忽略前缀后比较。</li>
+<li>开始测试前，程序用目标类型与每台设备当前 DTS 比对：</li>
+<li>一致 → 提示「DTS 正常，可直接测试」；</li>
+<li>不一致 → 三选一（配置并重启 / 忽略并继续 / 取消）。</li>
+<li>写入前还会校验：</li>
+<li>目标类型存在于该设备 <code>dts_tool</code> 清单（<code>/boot/multi.its</code> 解析结果）；</li>
+<li>设备实际芯片 == 目标芯片（SE13 固定 <code>cv84x6</code>）。</li>
+</ol>
+<p>  缺失任一条件都会<strong>拒绝写入</strong>，避免写坏板子。</p>
 <ul>
-<li><strong>SE9（三栏）</strong>：DTS 版本组 → 芯片类型（<code>bm1688</code> / <code>cv186ah</code>）→ 内存大小。</li>
-<li><strong>SE13（两栏）</strong>：DTS 版本组 → 内存大小（只有 <code>cv84x6</code> 单芯片，不显示芯片栏）。</li>
+<li><code>wevb</code> 的 <code>emmc</code> / <code>emmc_64G</code> 不含数字容量，DDR 检查解析不到期望容量时判 <strong>SKIP</strong>（不判 FAIL）。</li>
 </ul>
-<div class="diagram">SE13 示例：
-┌── DTS 配置 — SE13 ────────────────────────────┐
-│ 选择 DTS 版本          │ 选择内存大小          │
-│  wevb                  │  ○ 8G                 │
-│  se13v1      ←选中     │  ● 16G                │
-│  sm13v1                │  ○ 24G                │
-│                        │  ○ 32G / 64G          │
-├───────────────────────────────────────────────┤
-│ 目标 DTS：cv84x6_se13v1_16G                   │
-│                            [取消]  [确定]     │
-└───────────────────────────────────────────────┘</div>
-<blockquote>必须先选左侧版本，右侧才会启用；目标按平台分别保存在本地设置中。</blockquote>
-<h4 id="s-433-扫描时的当前-dts">4.3.3 扫描时的当前 DTS</h4>
-<p>设备列表新增 <strong>「当前DTS」</strong> 列：</p>
+<h4 id="s-433-se13-操作流程">4.3.3 SE13 操作流程</h4>
+<div class="diagram">选择平台 SE13
+   ↓ 自动弹出
+左栏选版本（wevb / se13v1 / sm13v1）
+   ↓
+右栏选容量（按版本过滤）
+   ↓
+底部预览 cv84x6_&lt;版本&gt;_&lt;容量&gt; → 确定保存
+   ↓
+扫描设备 → 查看「当前DTS」列（不一致标红）
+   ↓
+开始测试 → 比对
+   ├─ 一致 → 「DTS 正常，可直接测试」→ 继续测试
+   └─ 不一致 → 「配置并重启」→ 写入+重启
+                → 等待约 30 秒 → 重新扫描并连接设备 → 再测试</div>
+<h4 id="s-434-se9-弹窗三栏">4.3.4 SE9 弹窗（三栏）</h4>
+<p>SE9 同一版本组下有 <code>bm1688</code> / <code>cv186ah</code> 两种芯片，因此为<strong>左中右三栏</strong>：</p>
 <ul>
-<li>与目标一致：正常显示。</li>
-<li>与目标不一致：整行<strong>标红</strong>。</li>
-<li>无法读取：显示 <code>?</code>，不标红。</li>
+<li>左：版本组（se9v1 / se9b1~b4 / sm9v1~v2 / wevb / nvrv1）</li>
+<li>中：芯片（bm1688 / cv186ah）</li>
+<li>右：该芯片支持的容量（如 <code>sm9v2</code>：bm1688 只有 8G/16G，cv186ah 只有 4G/8G）</li>
 </ul>
-<h4 id="s-434-开始测试前的比对">4.3.4 开始测试前的比对</h4>
-<p>点击「开始测试」时，程序逐台比对：</p>
+<p>目标类型串 = <code><芯片>_<版本>_<容量></code>，例如 <code>bm1688_se9v1_16G</code>。</p>
+<h4 id="s-435-扫描时的当前-dts">4.3.5 扫描时的当前 DTS</h4>
+<p>设备列表新增「当前DTS」列：</p>
+<ul>
+<li>与目标一致：正常显示；</li>
+<li>与目标不一致：整行标红；</li>
+<li>无法读取：显示 <code>?</code>，不标红，开始测试时提示「N 台无法读取」。</li>
+</ul>
+<h4 id="s-436-开始测试前的比对">4.3.6 开始测试前的比对</h4>
 <table>
 <tr><th>情况</th><th>提示</th><th>后续</th></tr>
-<tr><td>全部一致</td><td>「DTS 正常，可直接测试」</td><td>点击确定后开始测试</td></tr>
+<tr><td>全部一致</td><td>「DTS 正常，可直接测试」</td><td>确定后开始测试</td></tr>
 <tr><td>部分无法读取</td><td>「N 台设备无法读取 DTS，已跳过比对，可直接测试」</td><td>继续测试</td></tr>
-<tr><td>存在不一致</td><td>三选一弹窗（见下）</td><td>由操作员选择</td></tr>
+<tr><td>存在不一致</td><td>三选一</td><td>由操作员选择</td></tr>
 </table>
 <p><strong>不一致三选一</strong>：</p>
 <ul>
-<li><strong>配置并重启</strong>：逐台写入目标 DTS → 校验 → 重启。本轮<strong>不会</strong>开始测试；弹窗提示「请等待约 <strong>30 秒</strong>后重新扫描并连接设备，再进行测试」。</li>
+<li><strong>配置并重启</strong>：逐台写入目标 DTS → 校验 → 重启。本轮不会开始测试；提示「请等待约 <strong>30 秒</strong>后重新扫描并连接设备，再进行测试」。</li>
 <li><strong>忽略并继续</strong>：状态栏留痕，按现状继续测试（DDR 检查可能失败）。</li>
 <li><strong>取消</strong>：中止本次测试。</li>
 </ul>
-<blockquote><strong>安全规则</strong>：写入前会校验「设备实际芯片 == 目标芯片」且「目标类型存在于设备 <code>dts_tool</code> 清单」；芯片未知或类型不存在时<strong>拒绝写入</strong>，避免写错 DTS 导致板子起不来。</blockquote>
 <h3 id="s-44-扫描设备">4.4 扫描设备</h3>
 <ol>
 <li>确认 IP 范围（默认 <code>192.168.150.1 ~ 192.168.150.254</code>；接路由器时改成路由器网段）。</li>
@@ -470,12 +522,13 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <tr><th>分组</th><th>测试项</th></tr>
 <tr><td>烧录</td><td>烧录 eMMC / OEM / 主板 SN / 设备 SN / SN / MAC / 接口标志</td></tr>
 <tr><td>基础检查</td><td>芯片型号 / DDR 容量 / 固件版本 / eMMC 分区</td></tr>
-<tr><td>外设自动检查</td><td>Phoenix / 音频 / USB</td></tr>
+<tr><td>外设自动检查</td><td>Phoenix / 音频（SE13 片内回环） / USB</td></tr>
 <tr><td>外设人工检查</td><td>LED / HDMI / 电源键 / 复位键 / RTC 电池</td></tr>
 <tr><td>网络检查</td><td>以太网 / 4G / 5G / WiFi / 蓝牙</td></tr>
 <tr><td>存储/文件</td><td>硬盘（SSD）/ 上传测试文件 / 清理测试文件</td></tr>
 <tr><td>凤凰端子IO测试</td><td>RS232 / RS485 / GPIO / CAN</td></tr>
 </table>
+<blockquote>SE13 音频为<strong>片内回环</strong>（<code>group1_loopback</code> / <code>group2_loopback</code>），<code>check_audio_all.sh</code> 依次跑 case_a + case_b，用 8ch 参考音频比对，约 30s，不需要外接耳麦。</blockquote>
 <ul>
 <li><strong>全选 / 取消全选</strong>：工具栏按钮。</li>
 <li><strong>写入OEM</strong>：SE13 默认关闭（OEM/SN/MAC 由 <code>burn_oem</code> 统一写入，需 profile 参数，桌面端暂未接入）；SE9 首次测试或更换 eMMC 后勾选。</li>
@@ -566,7 +619,13 @@ drive_check = 1     ; SSD 测试（会分区格式化空盘）</code></pre>
 exec_cmd = "./test_network.sh"
 pass_flag = QA_PASS_NETWORK
 fail_flag = QA_FAIL_NETWORK
-case_timeout = 120</code></pre>
+case_timeout = 120
+
+[AUDIO]
+exec_cmd = "./check_audio_all.sh"
+pass_flag = QA_PASS_AUDIO
+fail_flag = QA_FAIL_AUDIO
+case_timeout = 180</code></pre>
 <h3 id="s-73-dts-目录platformsconfigdtscatalogini">7.3 DTS 目录（<code>platforms/<平台>/config/dts_catalog.ini</code>）</h3>
 <pre><code>[se13v1]
 cv84x6 = 8G,16G,24G,32G,64G</code></pre>
@@ -601,6 +660,7 @@ cv84x6 = 8G,16G,24G,32G,64G</code></pre>
 <tr><td>CAN 失败</td><td>缺终端电阻</td><td>加 120Ω 或双板对测</td></tr>
 <tr><td>4G/WiFi/SSD/U 盘 FAIL</td><td>硬件未插或接口未识别</td><td>插好硬件；确认未被系统识别</td></tr>
 <tr><td>SSD 测试后数据丢失</td><td>空盘自动分区格式化</td><td>测试前确认盘内无重要数据</td></tr>
+<tr><td>音频失败（SE13）</td><td>回环声卡未注册 / 参考音频缺失</td><td>确认 <code>group1_loopback</code>、<code>group2_loopback</code> 存在，<code>audio_test/ref/*.wav</code> 已上传；无需耳麦</td></tr>
 <tr><td>HDMI 无显示</td><td>线/显示器问题</td><td>换线、确认显示器输入源</td></tr>
 <tr><td>打包 warning <code>EndUpdateResourceW 拒绝访问</code></td><td>Defender/OneDrive 占用 exe</td><td>加排除项或换本地纯英文路径重打</td></tr>
 </table>
