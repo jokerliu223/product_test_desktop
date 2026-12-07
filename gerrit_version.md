@@ -17,6 +17,7 @@
 | REQ-005 | SE13 网络测试适配桌面拓扑：eth1 上传链路只读，eth0 自动配置可用局域网 IP 并在退出时恢复 | ✅ |
 | REQ-006 | Phoenix 端子测试对齐 Web：新增 `test_phoenix.sh`（CAN ↔ RS232/RS485 双向），默认关闭，哨兵 `QA_PASS_PHOENIX` / `QA_FAIL_PHOENIX` | ✅ |
 | REQ-007 | OEM 模板机制：`platforms/<平台>/oem/*.ini`、界面模板下拉框、逐项 `burn_oem.sh <key> <value>`、`DTS_TYPE` 跟随 DTS 目标 | ✅ |
+| REQ-008 | 自动产测：启动后持续扫描，逐台检查/写入 DTS 并测试；同一台设备冷却后复测；停止按钮可中止扫描与测试 | ✅ |
 
 ---
 
@@ -111,13 +112,32 @@
 - 「写入OEM」仍默认关闭；未选模板时执行器提示「未选择 OEM 配置模板」，不会无参调用 `burn_oem.sh`。
 - OEM 与 DTS 同写 boot1 offset 160：勾选写入OEM 且已配置 DTS 时仍保留原有互斥告警。
 
+### 7. 自动产测（2026-12-07）
+
+| 文件 | 说明 |
+|------|------|
+| `app/models/auto_runner.py` | 新增 `AutoScanWorker`（循环扫描）、`AutoDtsWorker`（单台重读 DTS + 必要时写入/重启）、`AutoTestController`（串行状态机、冷却复测、停止）；worker 工厂为类级测试 seam |
+| `app/main_window.py` | 工具栏「自动产测」复选框（默认勾选）+「停止自动产测」+ 状态标签；启动后延迟自动开始；无目标先弹 DTS 配置；连接扫描结果/测试完成/停止；`closeEvent` 停止后台线程 |
+| `app/widgets/device_scan_panel.py` | 新增 `set_devices()`（自动扫描结果入表，并保留手动勾选）与 `scan_params()` |
+| `app/widgets/test_config_panel.py` | 新增公共 `enabled_cases()` / `write_oem()` / `oem_profile()`，与手动开始共用 |
+| `app/widgets/test_execution_panel.py` | 新增公共 `abort()`，供自动产测停止时中断测试 |
+| `tests/test_auto_runner.py` | 控制器状态机、扫描线程停止/错误、DTS 线程各分支、工具栏与配置面板公共接口（offscreen） |
+
+**流程与安全**
+
+- 启动 → 检查 `dts_target_<平台>`；为空则弹 DTS 配置，取消则暂停并提示「未配置 DTS，自动产测暂停」。
+- 扫描到设备后**重新读取**当前 DTS，不信任扫描缓存；一致 → 测试；不一致 → 走原有 `apply_one` 芯片守卫 + `dts_tool` 清单校验 → 写入 → 重启 → 等待重新上线。
+- 严格串行：`busy` 期间忽略新扫描结果；测试完成弹窗后冷却约 5 秒再复测同一台。
+- 写入失败/读不到 DTS：记录状态、跳过本轮，下一轮扫描重试；不猜测、不写盘。
+- 停止按钮停止扫描并中止测试/DTS 写入；手动「开始测试」会先退出自动产测，避免并发。
+
 ---
 
 ## 三、测试与验证
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **117/117 PASS** |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **140/140 PASS** |
 | 修改脚本 `bash -n` / `sh -n`（含 `test_phoenix.sh`） | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |

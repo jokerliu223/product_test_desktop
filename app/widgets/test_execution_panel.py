@@ -230,5 +230,9 @@ class TestExecutionPanel(QWidget):
         else:
             QMessageBox.warning(self, "接口测试完成", text)
 
-    def _abort(self):
+    def abort(self):
+        """中止当前批次（自动产测停止时也需要中断正在运行的测试）"""
         self._manager.stop_all()
+
+    def _abort(self):
+        self.abort()

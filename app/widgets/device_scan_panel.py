@@ -87,19 +87,26 @@ class DeviceScanPanel(QWidget):
         self.btn_scan.setEnabled(False)
         self.clear()
 
-        self._scan_worker = ScanWorker(
-            self.ip_start.text(), self.ip_end.text(),
-            self.user_edit.text(), self.pass_edit.text(), 22)
+        self._scan_worker = ScanWorker(*self.scan_params())
         self._scan_worker.finished_signal.connect(self._on_scan_done)
         self._scan_worker.start()
 
     def _on_scan_done(self, devices):
         self.btn_scan.setEnabled(True)
+        self.set_devices(devices)
+
+    def set_devices(self, devices):
+        """刷新设备表（自动产测/手动扫描共用）
+
+        自动扫描每 10 秒刷新一次，必须保留操作员已勾选的 IP，否则手动选择
+        会被后台刷新冲掉。
+        """
+        checked = set(self.selected_ips())
         self._devices = [d for d in devices if d.get("ssh_ok")]
         self.table.setRowCount(len(self._devices))
         for row, dev in enumerate(self._devices):
             cb = QCheckBox()
-            cb.setChecked(False)  # 默认不勾选
+            cb.setChecked(dev.get("ip") in checked)
             self.table.setCellWidget(row, 0, cb)
             self.table.setItem(row, 1, QTableWidgetItem(dev["ip"]))
             self.table.setItem(row, 2, QTableWidgetItem(dev.get("chip_type", "?")))
@@ -114,6 +121,11 @@ class DeviceScanPanel(QWidget):
                     item = self.table.item(row, col)
                     if item:
                         item.setForeground(QColor("red"))
+
+    def scan_params(self) -> tuple:
+        """扫描参数 (ip_start, ip_end, user, password, 22)，手动/自动共用"""
+        return (self.ip_start.text(), self.ip_end.text(),
+                self.user_edit.text(), self.pass_edit.text(), 22)
 
     def _toggle_all(self, checked: bool):
         for row in range(self.table.rowCount()):

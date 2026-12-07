@@ -264,6 +264,7 @@ pre.mermaid { background: transparent; padding: 0; }
     <a href="#s-48-人工确认项" class="toc-h3">4.8 人工确认项</a>
     <a href="#s-49-完成弹窗" class="toc-h3">4.9 完成弹窗</a>
     <a href="#s-410-结果判定" class="toc-h3">4.10 结果判定</a>
+    <a href="#s-411-自动产测" class="toc-h3">4.11 自动产测</a>
     <a href="#s-五结果查询">五、结果查询</a>
     <a href="#s-51-筛选" class="toc-h3">5.1 筛选</a>
     <a href="#s-52-双击查看详情" class="toc-h3">5.2 双击查看详情</a>
@@ -293,7 +294,7 @@ pre.mermaid { background: transparent; padding: 0; }
 
 <div id="main-content" contenteditable="true">
 
-<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-04</span> | <span id="doc-version">v1.1.0</span></div></h1>
+<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-07</span> | <span id="doc-version">v1.1.0</span></div></h1>
 <blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-11-30<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
 <hr>
 <h2 id="s-一产品介绍">一、产品介绍</h2>
@@ -581,6 +582,30 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <tr><td>🏁 全部通过</td><td>完成弹窗提示</td></tr>
 <tr><td>⚠️ 有失败</td><td>完成弹窗列出失败项</td></tr>
 </table>
+<h3 id="s-411-自动产测">4.11 自动产测</h3>
+<p>顶部工具栏新增「自动产测」复选框（<strong>默认勾选</strong>）与「停止自动产测」按钮，旁边显示当前状态。</p>
+<p><strong>启动行为</strong>：</p>
+<ol>
+<li>程序启动后自动读取当前平台的 DTS 目标。</li>
+<li>若 <code>dts_target_<平台></code> 为空，自动弹出「DTS 配置」窗口；取消时状态显示「未配置 DTS，自动产测暂停」，不会在缺少目标的情况下扫描/测试。</li>
+<li>目标已配置则立即开始循环扫描当前 IP 范围（默认 <code>192.168.150.1 ~ 192.168.150.254</code>）。</li>
+</ol>
+<p><strong>逐台流程</strong>：</p>
+<div class="diagram">扫描发现设备
+   ↓
+SSH 连接 → 重新读取设备当前 DTS（以实际读数为准，不用扫描缓存）
+   ├─ 与目标一致 → 执行当前勾选的测试项 → 完成弹窗 → 冷却约 5 秒 → 同台复测
+   └─ 与目标不一致 → 芯片守卫 + dts_tool 清单校验 → 写入 → 重启
+                       ↓
+                  状态「等待设备重启」→ 扫描循环等设备重新上线</div>
+<ul>
+<li><strong>串行</strong>：DTS 检查/写盘/测试/弹窗依次执行；当前设备未处理完时忽略扫描到的其他设备。</li>
+<li><strong>重复测试</strong>：测试完成并关闭弹窗后冷却约 5 秒，设备保持在线则继续测试同一台，直到操作员停止。</li>
+<li><strong>失败处理</strong>：DTS 写入失败只记录状态并跳过本台，下一轮扫描自动重试；当前 DTS 读不到时本轮跳过，不猜测、不写盘。</li>
+<li><strong>停止</strong>：点击「停止自动产测」或取消勾选，会停止扫描并中止正在运行的测试/DTS 写入。</li>
+<li><strong>手动模式</strong>：手动「扫描设备」保持可用；点「开始测试」会先退出自动产测，避免同时运行两套流程。</li>
+</ul>
+<blockquote>自动产测不绕过任何安全门禁：目标芯片必须与设备芯片一致、目标类型必须存在于设备 <code>dts_tool</code> 清单，否则拒绝写入。</blockquote>
 <hr>
 <h2 id="s-五结果查询">五、结果查询</h2>
 <h3 id="s-51-筛选">5.1 筛选</h3>

@@ -3,10 +3,10 @@ from pathlib import Path
 
 from PyQt5.QtWidgets import (
     QMainWindow, QTabWidget, QWidget, QVBoxLayout, QHBoxLayout,
-    QLabel, QComboBox, QPushButton, QStatusBar,
+    QLabel, QComboBox, QPushButton, QStatusBar, QCheckBox,
     QMessageBox, QProgressDialog,
 )
-from PyQt5.QtCore import Qt
+from PyQt5.QtCore import Qt, QTimer
 
 from .widgets.device_scan_panel import DeviceScanPanel
 from .widgets.test_config_panel import TestConfigPanel
@@ -18,6 +18,7 @@ from .dialogs.dts_config_dialog import DtsConfigDialog
 from .models.result_store import ResultStore
 from .models.dts_catalog import DtsCatalog
 from .models.dts_manager import find_dts_mismatches, DtsApplyWorker
+from .models.auto_runner import AutoTestController
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -77,8 +78,15 @@ class MainWindow(QMainWindow):
         # 否则启动时会被当成用户切平台而弹出 DTS 配置框
         self._initializing = True
         self._setup_ui()
+        self._setup_auto_controller()
         self._load_settings()
         self._initializing = False
+        # 延迟到事件循环启动后再自动开始：构造期间弹模态框/起扫描线程会阻塞启动。
+        # 用挂在窗口上的 QTimer，窗口关闭/销毁时自动失效，不会残留定时回调。
+        self._auto_start_timer = QTimer(self)
+        self._auto_start_timer.setSingleShot(True)
+        self._auto_start_timer.timeout.connect(self._maybe_start_auto)
+        self._auto_start_timer.start(0)
 
     def _setup_ui(self):
         central = QWidget()
@@ -93,6 +101,19 @@ class MainWindow(QMainWindow):
         self.platform_combo.addItems(PLATFORM_NAMES)
         self.platform_combo.currentTextChanged.connect(self._on_platform_changed)
         top.addWidget(self.platform_combo)
+
+        # 自动产测：默认开启，启动后持续扫描并逐台测试
+        self.chk_auto = QCheckBox("自动产测")
+        self.chk_auto.setChecked(True)
+        self.chk_auto.setToolTip("启动后自动扫描 IP 段，逐台校验 DTS 并测试")
+        self.chk_auto.stateChanged.connect(self._on_auto_toggled)
+        top.addWidget(self.chk_auto)
+        self.btn_stop_auto = QPushButton("停止自动产测")
+        self.btn_stop_auto.clicked.connect(self._stop_auto)
+        top.addWidget(self.btn_stop_auto)
+        self.auto_status = QLabel("自动产测：待启动")
+        top.addWidget(self.auto_status)
+
         top.addStretch()
         self.btn_dts = QPushButton("DTS配置")
         self.btn_dts.setToolTip("选择该平台要烧录/校验的 DTS 类型")
@@ -136,6 +157,118 @@ class MainWindow(QMainWindow):
         # ---- 连线 ----
         self.test_config.test_start_requested.connect(self._start_tests)
 
+    # ---- 自动产测 ----
+
+    def _setup_auto_controller(self):
+        self.auto_controller = AutoTestController(self)
+        self.auto_controller.run_test_signal.connect(self._on_auto_run_test)
+        self.auto_controller.status_signal.connect(self._on_auto_status)
+        self.auto_controller.need_dts_signal.connect(self._on_auto_need_dts)
+        self.auto_controller.devices_signal.connect(self.device_scan.set_devices)
+        # 完成弹窗仍由执行面板负责；这里只通知控制器进入冷却并复测
+        self.test_execution._manager.all_finished_signal.connect(
+            lambda _summaries: self.auto_controller.notify_test_finished())
+
+    def _maybe_start_auto(self):
+        if not self.chk_auto.isChecked():
+            return
+        if self.auto_controller.is_running():
+            return
+        platform = self.platform_combo.currentText()
+        target = self.result_store.get_setting("dts_target_%s" % platform, "")
+        if not target:
+            # DTS 是第一步：没有目标绝不启动扫描/测试，先让操作员配置
+            self._open_dts_config(platform)
+            target = self.result_store.get_setting(
+                "dts_target_%s" % platform, "")
+            if not target:
+                self._set_auto_status("未配置 DTS，自动产测暂停")
+                return
+        self._start_auto(platform, target)
+
+    def _start_auto(self, platform: str, target: str):
+        if self.auto_controller.is_running():
+            return
+        platform_dir = str(PLATFORMS_DIR / platform)
+        self.auto_controller.set_platform(platform, platform_dir, target)
+        self.auto_controller.set_enabled_cases(
+            self.test_config.enabled_cases(),
+            self.test_config.write_oem(),
+            self.test_config.oem_profile())
+        self.auto_controller.start(self.device_scan.scan_params())
+        self._set_auto_status("自动产测：扫描设备中")
+
+    def _sync_auto_config(self):
+        """平台/目标/测试项变化时同步给运行中的控制器"""
+        ctrl = getattr(self, "auto_controller", None)
+        if ctrl is None or not ctrl.is_running():
+            return
+        platform = self.platform_combo.currentText()
+        target = self.result_store.get_setting(
+            "dts_target_%s" % platform, "")
+        ctrl.set_platform(platform, str(PLATFORMS_DIR / platform), target)
+        ctrl.set_enabled_cases(
+            self.test_config.enabled_cases(),
+            self.test_config.write_oem(),
+            self.test_config.oem_profile())
+        if not target:
+            self._set_auto_status("未配置 DTS，自动产测暂停")
+
+    def _on_auto_toggled(self, state: int):
+        if state:
+            self._maybe_start_auto()
+        else:
+            self._stop_auto()
+
+    def _stop_auto(self):
+        # 按钮和取消勾选都会走到这里；屏蔽信号避免 setChecked 递归触发
+        self.chk_auto.blockSignals(True)
+        self.chk_auto.setChecked(False)
+        self.chk_auto.blockSignals(False)
+        self.auto_controller.stop()
+        # 停止自动产测必须同时中断正在运行的测试/写盘
+        self.test_execution.abort()
+        self._set_auto_status("自动产测：已停止")
+
+    def _set_auto_status(self, text: str):
+        self.auto_status.setText(text)
+        self.status_bar.showMessage(text, 8000)
+
+    def _on_auto_status(self, text: str):
+        self._set_auto_status(text)
+
+    def _on_auto_run_test(self, ip: str):
+        platform = self.platform_combo.currentText()
+        platform_dir = str(PLATFORMS_DIR / platform)
+        self.test_execution.start(
+            [ip], platform, platform_dir,
+            self.test_config.enabled_cases(),
+            self.device_scan.ssh_cred(),
+            self.test_config.write_oem(),
+            self.test_config.oem_profile())
+        self._set_auto_status("自动产测：测试 %s" % ip)
+
+    def _on_auto_need_dts(self):
+        platform = self.platform_combo.currentText()
+        self._open_dts_config(platform)
+        target = self.result_store.get_setting(
+            "dts_target_%s" % platform, "")
+        if target:
+            self.auto_controller.set_platform(
+                platform, str(PLATFORMS_DIR / platform), target)
+            self._set_auto_status("自动产测：继续扫描")
+        else:
+            self._set_auto_status("未配置 DTS，自动产测暂停")
+
+    def closeEvent(self, event):
+        # 关闭窗口时先停扫描/DTS 线程，避免后台线程继续访问设备
+        self._auto_start_timer.stop()
+        try:
+            self.auto_controller.stop()
+        except Exception:
+            pass
+        super().closeEvent(event)
+
     # ---- slots ----
 
     def _on_platform_changed(self, name: str, show_dts: bool = True):
@@ -163,6 +296,8 @@ class MainWindow(QMainWindow):
             # 弹窗可能刚保存了新目标，同步给扫描表用于标红
             self.device_scan.set_dts_target(
                 self.result_store.get_setting("dts_target_%s" % name, ""))
+        # 运行中切平台/改目标时，让自动产测使用新配置；目标为空则暂停
+        self._sync_auto_config()
 
     def _open_dts_config(self, platform: str = None):
         name = platform or self.platform_combo.currentText()
@@ -180,9 +315,20 @@ class MainWindow(QMainWindow):
             if name == self.platform_combo.currentText():
                 self.device_scan.set_dts_target(
                     self.result_store.get_setting(key, ""))
+                # 自动产测因缺少 DTS 暂停后，操作员补配目标应立即恢复
+                target = self.result_store.get_setting(key, "")
+                if target and self.chk_auto.isChecked():
+                    if self.auto_controller.is_running():
+                        self._sync_auto_config()
+                    else:
+                        self._maybe_start_auto()
 
     def _start_tests(self, enabled_cases: list, write_oem: bool,
                      oem_profile: str = ""):
+        # 手动开始测试优先：先退出自动产测，避免两套流程同时占用设备
+        if self.auto_controller.is_running():
+            self._stop_auto()
+            self.status_bar.showMessage("已退出自动产测，转为手动测试", 8000)
         ips = self.device_scan.selected_ips()
         ssh_cred = self.device_scan.ssh_cred()
         platform = self.platform_combo.currentText()

@@ -154,11 +154,16 @@ class TestConfigPanel(QWidget):
         enabled = sum(1 for cb in self._checkboxes.values() if cb.isChecked())
         self.lbl_info.setText(f"已选 {enabled}/{total}")
 
+    def enabled_cases(self) -> list:
+        """当前勾选的测试项（自动产测与手动开始共用同一份判定）"""
+        return [cn for cn, cb in self._checkboxes.items() if cb.isChecked()]
+
+    def write_oem(self) -> bool:
+        return self.chk_write_oem.isChecked()
+
+    def oem_profile(self) -> str:
+        return self.oem_combo.currentData() or ""
+
     def _on_start(self):
-        cases = []
-        for cn, cb in self._checkboxes.items():
-            if cb.isChecked():
-                cases.append(cn)
-        profile = self.oem_combo.currentData() or ""
         self.test_start_requested.emit(
-            cases, self.chk_write_oem.isChecked(), profile)
+            self.enabled_cases(), self.write_oem(), self.oem_profile())
