@@ -1,4 +1,6 @@
 """设备扫描面板"""
+import threading
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit,
     QPushButton, QTableWidget, QTableWidgetItem, QHeaderView,
@@ -18,10 +20,20 @@ class ScanWorker(QThread):
     def __init__(self, ip_start, ip_end, user, password, port):
         super().__init__()
         self.params = (ip_start, ip_end, user, password, port)
+        self._stop_event = threading.Event()
+
+    def stop(self):
+        self._stop_event.set()
 
     def run(self):
-        scanner = DeviceScanner(log_callback=lambda m: self.log_signal.emit(m))
-        devices = scanner.scan(*self.params)
+        devices = []
+        try:
+            scanner = DeviceScanner(log_callback=lambda m: self.log_signal.emit(m))
+            # 手动扫描行为不变；stop_event 只在关窗/停止时生效
+            devices = scanner.scan(*self.params, stop_event=self._stop_event)
+        except Exception as exc:
+            # 异常也必须发 finished，否则「扫描设备」按钮会永久禁用
+            self.log_signal.emit("扫描失败: %s" % exc)
         self.finished_signal.emit(devices)
 
 
@@ -94,6 +106,21 @@ class DeviceScanPanel(QWidget):
     def _on_scan_done(self, devices):
         self.btn_scan.setEnabled(True)
         self.set_devices(devices)
+
+    def shutdown(self, timeout_ms: int = 3000):
+        """关窗用：停止手动扫描线程并等待其退出"""
+        worker = self._scan_worker
+        if worker is None:
+            return
+        try:
+            worker.stop()
+        except Exception:
+            pass
+        try:
+            worker.wait(timeout_ms)
+        except Exception:
+            pass
+        self._scan_worker = None
 
     def set_devices(self, devices):
         """刷新设备表（自动产测/手动扫描共用）

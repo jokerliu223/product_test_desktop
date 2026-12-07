@@ -67,6 +67,8 @@ class MainWindow(QMainWindow):
     _oem_confirmer = None       # callable(target) -> bool
     _dts_apply_runner = None    # callable(devices, target, ssh_cred) -> results
     _dts_apply_reporter = None  # callable(results) -> None
+    _failure_notifier = None    # callable(ip, reason)：连续失败模态告警
+    _watchdog_notifier = None   # callable(message)：busy 超时模态告警
 
     def __init__(self, result_store: ResultStore = None):
         super().__init__()
@@ -165,9 +167,12 @@ class MainWindow(QMainWindow):
         self.auto_controller.status_signal.connect(self._on_auto_status)
         self.auto_controller.need_dts_signal.connect(self._on_auto_need_dts)
         self.auto_controller.devices_signal.connect(self.device_scan.set_devices)
-        # 完成弹窗仍由执行面板负责；这里只通知控制器进入冷却并复测
-        self.test_execution._manager.all_finished_signal.connect(
-            lambda _summaries: self.auto_controller.notify_test_finished())
+        self.auto_controller.failure_signal.connect(self._on_auto_ip_failed)
+        self.auto_controller.watchdog_signal.connect(self._on_auto_watchdog)
+        # 完成弹窗由执行面板负责；必须先等弹窗关闭（finished_acknowledged），
+        # 再推进冷却/复测，否则模态框会把自动循环永久卡住
+        self.test_execution.finished_acknowledged.connect(
+            self.auto_controller.notify_test_finished)
 
     def _maybe_start_auto(self):
         if not self.chk_auto.isChecked():
@@ -245,8 +250,28 @@ class MainWindow(QMainWindow):
             self.test_config.enabled_cases(),
             self.device_scan.ssh_cred(),
             self.test_config.write_oem(),
-            self.test_config.oem_profile())
+            self.test_config.oem_profile(),
+            self.test_config.force_oem())
         self._set_auto_status("自动产测：测试 %s" % ip)
+
+    def _on_auto_ip_failed(self, ip: str, reason: str):
+        """同一 IP 连续失败 3 次：模态告警后继续处理下一台设备"""
+        notify = type(self)._failure_notifier
+        if notify is not None:
+            notify(ip, reason)
+        else:
+            QMessageBox.warning(
+                self, "设备连续失败",
+                "设备 %s %s" % (ip, reason))
+
+    def _on_auto_watchdog(self, message: str):
+        """busy 超时：模态告警并停止自动产测，避免在旧线程可能仍在跑时再启动"""
+        notify = type(self)._watchdog_notifier
+        if notify is not None:
+            notify(message)
+        else:
+            QMessageBox.warning(self, "自动产测超时", message)
+        self._stop_auto()
 
     def _on_auto_need_dts(self):
         platform = self.platform_combo.currentText()
@@ -261,10 +286,20 @@ class MainWindow(QMainWindow):
             self._set_auto_status("未配置 DTS，自动产测暂停")
 
     def closeEvent(self, event):
-        # 关闭窗口时先停扫描/DTS 线程，避免后台线程继续访问设备
+        # 关窗时必须回收所有后台线程：探测/测试/写盘线程若仍在 run()，
+        # 窗口析构会触发 “QThread: Destroyed while thread is still running”
         self._auto_start_timer.stop()
         try:
             self.auto_controller.stop()
+        except Exception:
+            pass
+        # 先中止再等待：SSH/交互等待都会因 stop 事件尽快返回
+        try:
+            self.test_execution.shutdown()
+        except Exception:
+            pass
+        try:
+            self.device_scan.shutdown()
         except Exception:
             pass
         super().closeEvent(event)
@@ -389,7 +424,7 @@ class MainWindow(QMainWindow):
 
         self.test_execution.start(ips, platform, platform_dir,
                                   enabled_cases, ssh_cred, write_oem,
-                                  oem_profile)
+                                  oem_profile, self.test_config.force_oem())
 
     # ---- DTS 比对 / 配置流程 ----
 

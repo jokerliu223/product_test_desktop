@@ -3,8 +3,10 @@
 从 GitHub product_test backend/services/test_executor.py 重构。
 改动：去掉 asyncio，改用 QThread；每 DUT 一线程独立执行。
 """
+import hashlib
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -22,6 +24,50 @@ INTERACTIVE_CASES = {
     "rtc_cell_check",
 }
 BURN_CASES_REQUIRING_INPUT = {"burn_board_sn", "burn_device_sn", "burn_mac"}
+
+# 人工确认项等待操作员的时长。自动产测是「有人值守」的，操作员可能离开一会儿
+# 再回来点确认；90 秒太短会误判为失败，因此放到 30 分钟（stop 仍可立即打断）。
+INTERACTIVE_TIMEOUT_SECONDS = 30 * 60
+# SN/MAC 文本输入同样是人工操作，沿用同一等待上限，避免操作员慢慢填写时被误判失败
+INPUT_TIMEOUT_SECONDS = 30 * 60
+
+# OEM 已烧录记忆：key=(SN, oem_profile)。
+# - 模块级集合保证同一应用会话内不重复烧录；
+# - DUT 上的 marker 文件让重启/重连后仍能识别，避免同一块板被反复烧写。
+_OEM_BURNED_MEMO = set()
+_OEM_MEMO_LOCK = threading.Lock()
+
+
+def _oem_memo_key(sn: str, profile: str) -> tuple:
+    return ((sn or "").strip(), (profile or "").strip())
+
+
+def reset_oem_memo():
+    """清空内存中的 OEM 烧录记忆（测试/操作员强制复位用）"""
+    with _OEM_MEMO_LOCK:
+        _OEM_BURNED_MEMO.clear()
+
+
+def is_oem_burned(sn: str, profile: str) -> bool:
+    with _OEM_MEMO_LOCK:
+        return _oem_memo_key(sn, profile) in _OEM_BURNED_MEMO
+
+
+def remember_oem_burned(sn: str, profile: str):
+    key = _oem_memo_key(sn, profile)
+    # SN 未知时无法区分板子，宁可不记忆也不能误跳过后续烧录
+    if not key[0] or not key[1]:
+        return
+    with _OEM_MEMO_LOCK:
+        _OEM_BURNED_MEMO.add(key)
+
+
+def _oem_marker_path(sn: str, profile: str) -> str:
+    """DUT 侧已烧录标记路径；SN+模板变化即换新 marker（换批次会重新烧录）"""
+    raw = "%s|%s" % _oem_memo_key(sn, profile)
+    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
+    return "/data/.oem_burned_%s" % digest
+
 
 # SE13 的 SN/MAC 由 burn_oem 统一写入，Web 端同样跳过这两个独立烧录项
 SE13_SKIP_CASES = {"burn_sn", "burn_mac"}
@@ -129,7 +175,7 @@ class DutTestThread(QThread):
     def __init__(self, dut_ip: str, platform_name: str,
                  platform_dir: str, enabled_cases: List[str],
                  ssh_cred: dict, write_oem: bool = False,
-                 oem_profile: str = ""):
+                 oem_profile: str = "", force_oem: bool = False):
         super().__init__()
         self.dut_ip = dut_ip
         self.platform_name = platform_name
@@ -138,12 +184,17 @@ class DutTestThread(QThread):
         self.ssh_cred = ssh_cred
         self.write_oem = write_oem
         self.oem_profile = oem_profile
+        self.force_oem = bool(force_oem)
 
         self._stop_event = threading.Event()       # P1-1 fix: threading.Event
         self._interaction_event = threading.Event()
         self._interaction_value = None
         # 逐条 case 结果缓存：_finish 落库时带上具体失败原因和耗时
         self._case_records = []
+        # finished_signal 必须恰好发一次：自动产测靠它释放 busy，漏发会永久卡住
+        self._finished_emitted = False
+        self._summary = None
+        self._oem_skipped_this_run = False
 
         self.ssh = SSHClient(log_callback=lambda msg: self.log_signal.emit(self.dut_ip, msg))
         self.config_svc = ConfigService(platform_dir)
@@ -152,13 +203,33 @@ class DutTestThread(QThread):
         self.result_store = ResultStore()
 
     def run(self):
-        """主执行流程 (fail-fast: 关键步骤失败立即终止)"""
+        """主执行流程 (fail-fast: 关键步骤失败立即终止)
+
+        外层 try/finally 是硬保证：无论内部抛什么异常，线程结束时一定发出
+        finished_signal，否则自动产测的 busy 永远不复位、流程静默停摆。
+        """
+        self._finished_emitted = False
+        self._summary = None
+        try:
+            self._run_body()
+        except Exception as exc:
+            self.log_signal.emit(self.dut_ip, "测试线程异常: %s" % exc)
+            try:
+                self._finish(self._error_summary("异常：%s" % exc))
+            except Exception:
+                pass
+        finally:
+            # 异常路径兜底：_finish 本身失败时也要补发，且只发一次
+            self._emit_finished_once(
+                self._summary or self._error_summary("测试线程异常结束"))
+
+    def _run_body(self):
         cases = order_cases(self.enabled_cases)
         total = len(cases)
         self.log_signal.emit(self.dut_ip, f"=== 开始测试 {self.platform_name} DUT={self.dut_ip} 共 {total} 项 ===")
 
         if not self._connect_ssh():
-            return self._finish({"pass": 0, "fail": 1, "skip": 0, "total": 0}, "SSH连接失败")
+            return self._finish(self._error_summary("SSH连接失败"))
 
         chip = self._read_chip_type()
         work_dir = f"/data/{self.platform_name}_test_files"
@@ -189,10 +260,11 @@ class DutTestThread(QThread):
 
             ok, detail = self._execute_case(case_name, label, work_dir)
 
-            if ok:
-                pass_list.append(case_name)
-            elif detail in ("skip",):
+            if detail in ("skip",):
+                # 显式 skip 优先于 ok：OEM 已烧过/人工跳过都应计入汇总的 skip
                 skip_list.append(case_name)
+            elif ok:
+                pass_list.append(case_name)
             else:
                 fail_list.append(case_name)
                 # P2-6 fix: fail-fast — 关键步骤(case 列表前几项)失败不继续
@@ -207,6 +279,21 @@ class DutTestThread(QThread):
             "chip": chip,
         }
         self._finish(summary)
+
+    @staticmethod
+    def _error_summary(error: str) -> dict:
+        return {"pass": 0, "fail": 1, "skip": 0, "total": 0,
+                "pass_list": [], "fail_list": [], "chip": "?",
+                "error": error}
+
+    def _emit_finished_once(self, summary: dict):
+        if self._finished_emitted:
+            return
+        self._finished_emitted = True
+        try:
+            self.finished_signal.emit(self.dut_ip, summary)
+        except Exception:
+            pass
 
     def stop(self):
         self._stop_event.set()
@@ -248,7 +335,8 @@ class DutTestThread(QThread):
         elif case_name == "ddr_size_check":
             return self._handle_ddr_check()
         elif case_name == "burn_oem":
-            return self._handle_burn_oem(work_dir), ""
+            ok = self._handle_burn_oem(work_dir)
+            return ok, ("skip" if self._oem_skipped_this_run else "")
         elif case_name == "burn_board_sn":
             return self._handle_burn_sn(work_dir, "board_sn")
         elif case_name == "burn_device_sn":
@@ -267,7 +355,7 @@ class DutTestThread(QThread):
     def _handle_burn_sn(self, work_dir: str, which: str) -> tuple:
         prompt = "请输入主板SN(空格)设备SN" if which == "board_sn" else "请输入序列号"
         self.input_signal.emit(self.dut_ip, f"burn_{which}", prompt)
-        val = self._wait_for_input(90)
+        val = self._wait_for_input(INPUT_TIMEOUT_SECONDS)
         if not val:
             self._emit_case_result(f"burn_{which}", "fail", "未输入SN", 0)
             return False, "未输入"
@@ -285,7 +373,7 @@ class DutTestThread(QThread):
 
     def _handle_burn_mac(self, work_dir: str) -> tuple:
         self.input_signal.emit(self.dut_ip, "burn_mac", "请输入MAC(空格)MAC2")
-        val = self._wait_for_input(90)
+        val = self._wait_for_input(INPUT_TIMEOUT_SECONDS)
         if not val:
             self._emit_case_result("burn_mac", "fail", "未输入MAC", 0)
             return False, "未输入"
@@ -390,7 +478,9 @@ class DutTestThread(QThread):
         return True, ""
 
     def _handle_burn_oem(self, work_dir: str) -> bool:
+        self._oem_skipped_this_run = False
         if not self.write_oem:
+            self._oem_skipped_this_run = True
             self._emit_case_result("burn_oem", "skip", "未启用写入OEM", 0)
             return True
 
@@ -404,6 +494,17 @@ class DutTestThread(QThread):
                 "burn_oem", "fail",
                 "OEM 配置模板为空或不存在: %s" % self.oem_profile, 0)
             return False
+
+        # OEM 每块板只烧一次：同一 (SN, 模板) 已烧过则跳过。
+        # 产线可能频繁复测同一块板，重复烧 eMMC 既伤存储又浪费时间；
+        # 换模板/换批次（SN 或 profile 变化）或勾选「强制重烧」时必须重烧。
+        sn = self._read_device_sn()
+        if not self.force_oem and sn and self._oem_already_burned(sn):
+            self.log_signal.emit(
+                self.dut_ip, "本板 OEM 已烧录（SN=%s, 模板=%s），跳过" % (sn, self.oem_profile))
+            self._oem_skipped_this_run = True
+            self._emit_case_result("burn_oem", "skip", "本板 OEM 已烧录", 0)
+            return True
 
         # 模板里的 DTS_TYPE 必须跟当前选中的 DTS 目标一致，见 build_oem_pairs
         dts_target = self.result_store.get_setting(
@@ -425,8 +526,59 @@ class DutTestThread(QThread):
                                    "；".join(failures), duration)
             return False
 
+        # 烧录成功才记忆：失败不能标记，否则下次会误跳过
+        if not sn:
+            # 有些模板不在 OEMconfig 里留 SN，烧完后再读一次（boot1 已写入）
+            sn = self._read_device_sn()
+        if sn:
+            remember_oem_burned(sn, self.oem_profile)
+            self._write_oem_marker(sn)
         self._emit_case_result("burn_oem", "pass", "", duration)
         return True
+
+    def _read_device_sn(self) -> str:
+        """读取本板 SN：优先 boot1 原始区（烧录后立即可读），再退回 OEMconfig
+
+        自动复测不重启时 OEMconfig 可能还是旧值，boot1 才是权威。
+        """
+        try:
+            stdout, _, code = self.ssh.exec_cmd(
+                "dd if=/dev/mmcblk0boot1 bs=1 count=64 skip=0 2>/dev/null | tr -d '\\000'",
+                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
+            if code == 0 and (stdout or "").strip():
+                return (stdout or "").strip()
+        except Exception:
+            pass
+        try:
+            out, _, _ = self.ssh.exec_cmd(
+                "grep -i sn /factory/OEMconfig.ini 2>/dev/null | head -1",
+                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
+            if out and "=" in out:
+                return out.strip().split("=", 1)[1].strip()
+        except Exception:
+            pass
+        return ""
+
+    def _oem_already_burned(self, sn: str) -> bool:
+        if is_oem_burned(sn, self.oem_profile):
+            return True
+        # DUT marker 让重启/换连接后仍能识别；读不到就当作未烧，不能误跳过
+        try:
+            stdout, _, _ = self.ssh.exec_cmd(
+                "test -f %s && echo yes || echo no" % _oem_marker_path(sn, self.oem_profile),
+                timeout=5)
+            return "yes" in (stdout or "").lower()
+        except Exception:
+            return False
+
+    def _write_oem_marker(self, sn: str):
+        try:
+            self.ssh.exec_cmd(
+                "touch %s" % _oem_marker_path(sn, self.oem_profile),
+                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
+        except Exception:
+            # marker 写失败不影响本轮结果，内存记忆仍可避免会话内重复烧录
+            pass
 
     @staticmethod
     def _oem_fail_reason(result: dict) -> str:
@@ -440,7 +592,8 @@ class DutTestThread(QThread):
     def _handle_interactive(self, case_name: str, label: str) -> tuple:
         self.interaction_signal.emit(self.dut_ip, case_name,
                                      f"请检查: {label} 是否正常?")
-        val = self._wait_for_interaction(90)
+        # 有人值守：等操作员确认，最长 30 分钟；停止/中止可立即打断
+        val = self._wait_for_interaction(INTERACTIVE_TIMEOUT_SECONDS)
         if val == "pass":
             self._emit_case_result(case_name, "pass", "操作员确认", 0)
             return True, ""
@@ -483,11 +636,24 @@ class DutTestThread(QThread):
             pass
         return "?"
 
-    def _wait_for_interaction(self, timeout: int = 90) -> Optional[str]:
+    def _wait_event(self, event: threading.Event, timeout: int) -> bool:
+        """等待事件，同时响应 stop，避免中止时还要等满超时"""
+        deadline = time.monotonic() + max(0, timeout)
+        while True:
+            if self._stop_event.is_set():
+                return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            # 分片等待：30 分钟的超时也能在停止后 0.2 秒内退出
+            if event.wait(min(0.2, remaining)):
+                return True
+
+    def _wait_for_interaction(self, timeout: int = INTERACTIVE_TIMEOUT_SECONDS) -> Optional[str]:
         """等待确认对话框(dut线程阻塞,主线程处理UI)"""
         self._interaction_event.clear()
         self._interaction_value = None
-        if self._interaction_event.wait(timeout=timeout):
+        if self._wait_event(self._interaction_event, timeout):
             val = self._interaction_value
             if val in (0, "pass"):
                 return "pass"
@@ -496,13 +662,13 @@ class DutTestThread(QThread):
             if val in (2, "skip"):
                 return "skip"
             return str(val)
-        return None  # timeout
+        return None  # timeout / stopped
 
-    def _wait_for_input(self, timeout: int = 90) -> Optional[str]:
-        """等待文本输入对话框"""
+    def _wait_for_input(self, timeout: int = INPUT_TIMEOUT_SECONDS) -> Optional[str]:
+        """等待文本输入对话框（SN/MAC 人工填写，同样 30 分钟且可被 stop 打断）"""
         self._interaction_event.clear()
         self._interaction_value = None
-        if self._interaction_event.wait(timeout=timeout):
+        if self._wait_event(self._interaction_event, timeout):
             val = self._interaction_value
             if isinstance(val, str):
                 return val.strip()
@@ -512,6 +678,7 @@ class DutTestThread(QThread):
     def _finish(self, summary: dict, error: str = ""):
         if error:
             summary["error"] = error
+        self._summary = summary
         try:
             # 读取 SN
             sn = "?"
@@ -548,8 +715,11 @@ class DutTestThread(QThread):
             self.log_signal.emit(self.dut_ip, f"保存结果失败: {e}")
         self.log_signal.emit(self.dut_ip,
             f"=== 完成: 通过 {summary['pass']}/{summary['total']}, 失败 {summary['fail']} ===")
-        self.finished_signal.emit(self.dut_ip, summary)
-        self.ssh.close()
+        try:
+            self.ssh.close()
+        except Exception:
+            pass
+        self._emit_finished_once(summary)
 
 
 class TestManager(QObject):
@@ -564,40 +734,76 @@ class TestManager(QObject):
         self._summaries: Dict[str, dict] = {}
 
     def start_test(self, dut_ip: str, **kwargs):
+        old = self._threads.get(dut_ip)
+        if old is not None:
+            # 同一 IP 重复启动：先停旧线程并等待，避免两套流程并发占用同一块板
+            try:
+                old.stop()
+                old.wait(2000)
+            except Exception:
+                pass
         thread = DutTestThread(dut_ip, **kwargs)
         thread.finished_signal.connect(self._on_thread_finished)
+        # QThread.finished 在 run() 真正返回后才发出，用它做字典清理/析构最安全
+        try:
+            thread.finished.connect(
+                lambda ip=dut_ip, t=thread: self._on_thread_stopped(ip, t))
+        except Exception:
+            pass
         self._threads[dut_ip] = thread
         thread.start()
+        return thread
 
     def start_tests(self, dut_ips: List[str], platform_name: str,
                     platform_dir: str, enabled_cases: List[str],
                     ssh_cred: dict, write_oem: bool = False,
-                    oem_profile: str = ""):
+                    oem_profile: str = "", force_oem: bool = False):
         self._batch_ips = list(dut_ips)
         self._summaries = {}
+        threads = []
         for ip in dut_ips:
-            self.start_test(ip, platform_name=platform_name,
-                           platform_dir=platform_dir,
-                           enabled_cases=enabled_cases,
-                           ssh_cred=ssh_cred, write_oem=write_oem,
-                           oem_profile=oem_profile)
+            threads.append(self.start_test(
+                ip, platform_name=platform_name,
+                platform_dir=platform_dir,
+                enabled_cases=enabled_cases,
+                ssh_cred=ssh_cred, write_oem=write_oem,
+                oem_profile=oem_profile, force_oem=force_oem))
+        # 返回本次批次新线程：面板只连接它们，不遍历可能残留旧对象的字典
+        return threads
 
     def stop_all(self):
-        for t in self._threads.values():
-            t.stop()
+        for t in list(self._threads.values()):
+            try:
+                t.stop()
+            except RuntimeError:
+                # 底层 C++ 对象已析构：忽略这条，继续停后续线程
+                pass
+            except Exception:
+                pass
+
+    def wait_all(self, timeout_ms: int = 5000):
+        """有界等待所有测试线程退出（关窗/停止时用）"""
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000.0
+        for t in list(self._threads.values()):
+            remaining_ms = int(max(0, deadline - time.monotonic()) * 1000)
+            if remaining_ms <= 0:
+                break
+            try:
+                t.wait(remaining_ms)
+            except Exception:
+                pass
 
     def set_interaction(self, dut_ip: str, value):
-        if dut_ip in self._threads:
-            self._threads[dut_ip].set_interaction_result(value)
+        thread = self._threads.get(dut_ip)
+        if thread is None:
+            return
+        try:
+            thread.set_interaction_result(value)
+        except RuntimeError:
+            pass
 
     def _on_thread_finished(self, dut_ip: str, summary: dict):
         self._summaries[dut_ip] = summary
-        # P1-3 fix: 清理已完成的线程
-        if dut_ip in self._threads:
-            t = self._threads[dut_ip]
-            if not t.isRunning():
-                t.wait(1000)
-                t.deleteLater()
         # 用 summary 是否到齐判断，而不是 isRunning：信号发出后线程还要收尾，
         # 按 isRunning 判断最后一条可能永远等不到 all_finished
         all_done = all(ip in self._summaries for ip in self._batch_ips)
@@ -606,3 +812,12 @@ class TestManager(QObject):
             self.all_finished_signal.emit(summaries)
             self._summaries.clear()
             self._batch_ips = []
+
+    def _on_thread_stopped(self, dut_ip: str, thread):
+        """QThread.finished：真正退出后才从字典移除并安排析构"""
+        if self._threads.get(dut_ip) is thread:
+            self._threads.pop(dut_ip, None)
+        try:
+            thread.deleteLater()
+        except Exception:
+            pass

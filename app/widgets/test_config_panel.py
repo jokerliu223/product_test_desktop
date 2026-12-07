@@ -58,6 +58,12 @@ class TestConfigPanel(QWidget):
         self.oem_combo.setToolTip("选择 platforms/<平台>/oem/ 下的 OEM 配置模板")
         self.oem_combo.setEnabled(False)
         btn_row.addWidget(self.oem_combo)
+        # 默认按「一块板只烧一次」跳过已烧过的板；换批次/复用芯片时勾选强制重烧
+        self.chk_force_oem = QCheckBox("强制重烧OEM")
+        self.chk_force_oem.setToolTip(
+            "忽略本板已烧录记录，重新写入 OEM（换批次或复用芯片时勾选）")
+        self.chk_force_oem.setEnabled(False)
+        btn_row.addWidget(self.chk_force_oem)
         # 只有勾选写入OEM 才允许选模板，避免误以为会写入
         self.chk_write_oem.stateChanged.connect(self._update_oem_enabled)
         btn_row.addStretch()
@@ -90,8 +96,12 @@ class TestConfigPanel(QWidget):
         self._update_oem_enabled()
 
     def _update_oem_enabled(self):
-        self.oem_combo.setEnabled(
-            bool(self._oem_profiles) and self.chk_write_oem.isChecked())
+        enabled = self.chk_write_oem.isChecked()
+        self.oem_combo.setEnabled(bool(self._oem_profiles) and enabled)
+        # 未勾选写入OEM 时强制重烧没有意义
+        self.chk_force_oem.setEnabled(enabled)
+        if not enabled:
+            self.chk_force_oem.setChecked(False)
 
     def _build_groups(self, platform_name: str):
         # 清空
@@ -163,6 +173,9 @@ class TestConfigPanel(QWidget):
 
     def oem_profile(self) -> str:
         return self.oem_combo.currentData() or ""
+
+    def force_oem(self) -> bool:
+        return self.chk_force_oem.isChecked()
 
     def _on_start(self):
         self.test_start_requested.emit(

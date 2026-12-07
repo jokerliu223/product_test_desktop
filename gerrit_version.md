@@ -131,13 +131,35 @@
 - 写入失败/读不到 DTS：记录状态、跳过本轮，下一轮扫描重试；不猜测、不写盘。
 - 停止按钮停止扫描并中止测试/DTS 写入；手动「开始测试」会先退出自动产测，避免并发。
 
+### 8. 长时间稳定性与 OEM 复测行为（2026-12-07）
+
+| 文件 | 说明 |
+|------|------|
+| `app/models/test_executor.py` | `DutTestThread.run` 外层 try/finally 保证 `finished_signal` 恰好发一次；人工确认与 SN/MAC 文本输入等待均改为 30 分钟且 stop 可打断；`TestManager` 在 `QThread.finished` 后移除/析构线程，`stop_all` 容忍已析构对象；新增 OEM `(SN, 模板)` 记忆 + DUT marker + 强制重烧；新增 `shutdown/wait_all` |
+| `app/models/auto_runner.py` | `stop()` 先连接 `finished` 再 wait 并清理已结束 worker；扫描线程透传 stop_event；新增 busy 看门狗、每 IP 连续失败计数/跳过、冷却复测使用最新扫描结果；芯片判定以重读 DTS 为准并在冲突时拒绝写入 |
+| `app/models/device_scanner.py` | `scan(..., stop_event=)`：TCP/SSH 阶段与逐设备探测可中断（手动扫描不传，行为不变） |
+| `app/models/ssh_client.py` | SFTP 通道设置 120s socket 超时，防止上传永久阻塞 |
+| `app/widgets/test_execution_panel.py` | 完成弹窗关闭后再发 `finished_acknowledged` 推进自动状态机；只连接本批次线程；新增 `shutdown()` |
+| `app/widgets/device_scan_panel.py` | `ScanWorker` 可停止并保证发 finished；新增 `shutdown()` |
+| `app/widgets/test_config_panel.py` | 新增「强制重烧OEM」复选框与 `force_oem()` |
+| `app/main_window.py` | 关窗停止自动控制器/测试线程/手动扫描并等待；连接连续失败与看门狗模态告警；OEM force 透传 |
+| `tests/test_stability_fixes.py` | 线程清理、异常发信号、3 次失败跳过/计数重置、最新扫描复测、芯片冲突、watchdog、OEM 记忆、30 分钟等待、关窗停止、扫描/SFTP 超时（offscreen） |
+
+**行为变化**
+
+- 结果弹窗保持模态（有人值守）；`notify_test_finished` 只在弹窗关闭（含 X/Esc）后执行。
+- 人工确认项（LED/HDMI/电源键/复位键/RTC）等待 30 分钟，停止自动产测可立即打断，等待期间自动流程保持忙碌。
+- 同一 IP 连续 3 次失败（DTS 或测试失败）弹模态告警并跳过该 IP，继续下一台；IP 消失或重新开始自动产测后计数清零。
+- OEM 每块板只烧一次（按 SN+模板记忆，DUT 写 `/data/.oem_burned_<hash>`）；换模板重烧，勾选「强制重烧OEM」可绕过。
+- busy 超过 30 分钟触发看门狗：弹「自动产测超时」并停止自动产测。
+
 ---
 
 ## 三、测试与验证
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **140/140 PASS** |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **163/163 PASS** |
 | 修改脚本 `bash -n` / `sh -n`（含 `test_phoenix.sh`） | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |
@@ -151,6 +173,9 @@
 3. 空 SSD 自动分区使用 MBR 风格 fdisk 交互；GPT 标签空盘可能提示不同，需真机确认。
 4. DTS 写入/重启路径仅通过 mock 与真机只读验证，正式发布前建议在牺牲板上执行一次完整写入。
 5. `pass_flag = 0x00000` 为 Web 原配置的宽松子串匹配（SE9/SE13 芯片检查）。
+6. 长时间运行 `results.db` / `-wal` 持续增长，当前无保留策略，需定期归档或手动清理。
+7. 自动模式每轮都会重新上传测试文件，尚未实现「上传一次」缓存。
+8. 自动产测为有人值守：模态结果弹窗与人工确认项会暂停循环；多板调度仅通过「连续 3 次失败跳过」避免队列饥饿，不做轮转。
 
 ---
 

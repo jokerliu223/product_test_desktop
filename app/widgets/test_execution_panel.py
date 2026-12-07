@@ -4,6 +4,7 @@ from PyQt5.QtWidgets import (
     QTextEdit, QPushButton, QMessageBox, QInputDialog,
     QTableWidget, QTableWidgetItem, QHeaderView,
 )
+from PyQt5.QtCore import pyqtSignal
 from PyQt5.QtGui import QColor, QFont
 
 from ..models.test_executor import TestManager
@@ -41,6 +42,11 @@ class TestExecutionPanel(QWidget):
     # 测试注入点：headless 用例不应弹出真实模态框
     _finish_notifier = None
 
+    # 完成弹窗真正关闭（含 X/Esc）后发出，自动产测据此推进状态机。
+    # 必须与 all_finished_signal 分开：后者在弹窗之前同步发出，用它推进会让
+    # notify_test_finished 排在模态框之前，无人点确定时自动流程永久停摆。
+    finished_acknowledged = pyqtSignal(dict)
+
     def __init__(self):
         super().__init__()
         self._manager = TestManager()
@@ -76,7 +82,7 @@ class TestExecutionPanel(QWidget):
 
     def start(self, ips: list, platform: str, platform_dir: str,
               enabled_cases: list, ssh_cred: dict, write_oem: bool,
-              oem_profile: str = ""):
+              oem_profile: str = "", force_oem: bool = False):
         if not ips:
             QMessageBox.warning(self, "提示", "请先扫描并选择至少一台设备")
             return
@@ -90,12 +96,13 @@ class TestExecutionPanel(QWidget):
         for ip in ips:
             self._add_dut_widget(ip, total_cases)
 
-        self._manager.start_tests(ips, platform, platform_dir,
-                                  enabled_cases, ssh_cred, write_oem,
-                                  oem_profile)
+        threads = self._manager.start_tests(
+            ips, platform, platform_dir,
+            enabled_cases, ssh_cred, write_oem,
+            oem_profile, force_oem)
 
-        # 连接信号 (每个 thread 独立)
-        for ip, thread in self._manager._threads.items():
+        # 只连接本批次新线程，避免遍历 _threads 时碰到上一批已析构的对象
+        for thread in threads:
             thread.log_signal.connect(self._on_log)
             thread.case_start_signal.connect(self._on_case_start)
             thread.case_result_signal.connect(self._on_case_result)
@@ -148,6 +155,8 @@ class TestExecutionPanel(QWidget):
             if item.widget():
                 item.widget().setParent(None)
         self._dut_widgets.clear()
+        if hasattr(self, "_total_map"):
+            self._total_map.clear()
 
     # ---- signal handlers ----
 
@@ -219,20 +228,30 @@ class TestExecutionPanel(QWidget):
         return getattr(self, '_total_map', {}).get(ip, 1)
 
     def _on_all_finished(self, summaries: dict):
+        summaries = dict(summaries or {})
         label_fn = ConfigService(self._platform_dir).get_case_label
         all_pass, text = summarize_batch(summaries, label_fn)
-        if not text:
-            return
-        if self._finish_notifier is not None:
-            self._finish_notifier(all_pass, text)
-        elif all_pass:
-            QMessageBox.information(self, "接口测试完成", text)
-        else:
-            QMessageBox.warning(self, "接口测试完成", text)
+        try:
+            if text:
+                if self._finish_notifier is not None:
+                    self._finish_notifier(all_pass, text)
+                elif all_pass:
+                    QMessageBox.information(self, "接口测试完成", text)
+                else:
+                    QMessageBox.warning(self, "接口测试完成", text)
+        finally:
+            # 弹窗是模态的，这里执行到说明已被操作员关闭（确定 / X / Esc）；
+            # 无论弹窗是否被正常确认都通知自动产测，避免循环卡死。
+            self.finished_acknowledged.emit(summaries)
 
     def abort(self):
         """中止当前批次（自动产测停止时也需要中断正在运行的测试）"""
         self._manager.stop_all()
+
+    def shutdown(self, timeout_ms: int = 5000):
+        """关窗用：停止并等待线程真正退出，避免 QThread 运行中被析构"""
+        self._manager.stop_all()
+        self._manager.wait_all(timeout_ms)
 
     def _abort(self):
         self.abort()

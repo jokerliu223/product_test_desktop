@@ -19,30 +19,40 @@ class DeviceScanner:
 
     def scan(self, ip_start: str, ip_end: str,
              user: str, password: str,
-             port: int = 22, max_workers: int = 50) -> List[Dict]:
+             port: int = 22, max_workers: int = 50,
+             stop_event=None) -> List[Dict]:
         """扫描 IP 段，返回发现的设备列表
 
         Args:
             ip_start, ip_end: IP 范围，如 "192.168.1.1", "192.168.1.254"
             user, password, port: SSH 登录信息
             max_workers: 并发线程数
+            stop_event: 可选 threading.Event；自动产测停止时用它尽快中断
+                        （手动扫描不传，行为不变）
 
         Returns:
             [{ip, chip_type, dts_type, ddr_size, fw_version, platform, online, ssh_ok}, ...]
         """
+        if stop_event is not None and stop_event.is_set():
+            return []
         self._ssh_cred = {"user": user, "password": password, "port": port}
         ips = self._gen_ip_range(ip_start, ip_end)
         self._log(f"扫描 {len(ips)} 个 IP ({ip_start}~{ip_end})...")
 
         # Phase 1: TCP 端口检测（22端口），不用 ping 避免 Windows 防火墙弹窗
-        online_ips = self._tcp_scan(ips, max_workers)
+        online_ips = self._tcp_scan(ips, max_workers, stop_event)
+        if stop_event is not None and stop_event.is_set():
+            return []
         self._log(f"在线设备: {len(online_ips)} 台")
 
         # Phase 2: 并发 SSH 端口检测 + 信息读取
         devices = []
         with ThreadPoolExecutor(max_workers=min(max_workers, 20)) as pool:
-            futures = {pool.submit(self._probe_device, ip): ip for ip in online_ips}
+            futures = {pool.submit(self._probe_device, ip, stop_event): ip
+                       for ip in online_ips}
             for future in as_completed(futures):
+                if stop_event is not None and stop_event.is_set():
+                    break
                 info = future.result()
                 if info:
                     devices.append(info)
@@ -68,12 +78,15 @@ class DeviceScanner:
             a, b = b, a
         return [int_to_ip(i) for i in range(a, min(b + 1, a + 254))]
 
-    def _tcp_scan(self, ips: List[str], max_workers: int) -> List[str]:
+    def _tcp_scan(self, ips: List[str], max_workers: int,
+                  stop_event=None) -> List[str]:
         """并发 TCP 端口检测（不用 ping，避免 Windows 防火墙弹窗）"""
         online = []
         with ThreadPoolExecutor(max_workers=max_workers) as pool:
             futures = {pool.submit(SSHClient.is_ssh_alive, ip, 1): ip for ip in ips}
             for f in as_completed(futures):
+                if stop_event is not None and stop_event.is_set():
+                    break
                 ip = futures[f]
                 try:
                     if f.result():
@@ -82,14 +95,17 @@ class DeviceScanner:
                     pass
         return online
 
-    def _probe_device(self, ip: str) -> Dict:
+    def _probe_device(self, ip: str, stop_event=None) -> Dict:
         """探测单个设备"""
         info = {"ip": ip, "online": True, "ssh_ok": False,
                 "chip_type": "?", "ddr_size": "?", "fw_version": "?",
                 "platform": "?", "dts_type": "?"}
 
+        def stopped() -> bool:
+            return stop_event is not None and stop_event.is_set()
+
         # SSH 端口检测
-        if not SSHClient.is_ssh_alive(ip):
+        if stopped() or not SSHClient.is_ssh_alive(ip):
             return info
 
         # 尝试 SSH 连接并读取设备信息
@@ -99,10 +115,13 @@ class DeviceScanner:
                             password=self._ssh_cred.get("password", "linaro"),
                             port=self._ssh_cred.get("port", 22),
                             timeout=5, quiet=True)
-            if not ok:
+            if not ok or stopped():
                 return info
 
             info["ssh_ok"] = True
+
+            if stopped():
+                return info
 
             # DTS 类型自带芯片名，比 devmem 读数更可靠（SE13 的 devmem 地址不同），
             # 因此能读到就直接据此判定芯片与平台，读不到才退回 devmem 探测
@@ -131,6 +150,8 @@ class DeviceScanner:
                     info["chip_type"] = val or "?"
 
             # DDR (仅 SE9 有效)
+            if stopped():
+                return info
             stdout, _, _ = ssh.exec_cmd("show_ddr 2>/dev/null", timeout=5,
                                         sudo=True, sudo_password=self._ssh_cred.get("password", "linaro"))
             if stdout:
@@ -143,6 +164,8 @@ class DeviceScanner:
                     info["ddr_size"] = f"{size}GB"
 
             # 固件版本
+            if stopped():
+                return info
             stdout, _, _ = ssh.exec_cmd("bm_version 2>/dev/null || cat /proc/version 2>/dev/null | head -1",
                                         timeout=5, sudo=True, sudo_password=self._ssh_cred.get("password", "linaro"))
             if stdout.strip():

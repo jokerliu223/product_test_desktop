@@ -13,6 +13,10 @@ import threading
 from pathlib import Path
 from typing import Optional, Callable
 
+# SFTP 通道空闲超时：paramiko 默认无超时，对端卡住时 put 会永久阻塞，
+# 自动产测每轮都上传测试文件，必须设一个上界让线程能退出。
+SFTP_TIMEOUT_SECONDS = 120
+
 
 class SSHClient:
     """SSH 客户端
@@ -128,6 +132,11 @@ class SSHClient:
             return self._sftp
         try:
             self._sftp = self._client.open_sftp()
+            # 给 SFTP 通道设置 socket 超时，避免 upload 卡死拖住整个测试线程
+            try:
+                self._sftp.get_channel().settimeout(SFTP_TIMEOUT_SECONDS)
+            except Exception:
+                pass
         except Exception as e:
             self._log(f"打开 SFTP 失败: {e}")
             return None
