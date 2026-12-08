@@ -32,8 +32,10 @@ from app.models.ssh_client import SSHClient
 DEFAULT_SCAN_INTERVAL = 10
 # 测试完成后同一台设备的冷却时间；设备保持连接时继续复测
 DEFAULT_COOLDOWN_MS = 5000
-# 自动流程 busy（DTS/测试/等待人工确认）的安全上限：超过即认为流程挂死
-DEFAULT_BUSY_TIMEOUT_MS = 30 * 60 * 1000
+# 自动流程 busy（DTS/测试/等待人工确认）的安全上限：超过即认为流程挂死。
+# 必须严格大于人工等待上限（INTERACTIVE_TIMEOUT_SECONDS / INPUT_TIMEOUT_SECONDS
+# 均为 30 分钟），否则操作员正在确认/输入时会被看门狗误判为超时。
+DEFAULT_BUSY_TIMEOUT_MS = 60 * 60 * 1000
 # 同一 IP 连续失败次数上限：达到后告警并跳过该 IP，处理下一台
 MAX_CONSECUTIVE_FAILURES = 3
 

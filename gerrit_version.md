@@ -143,7 +143,7 @@
 | `app/widgets/device_scan_panel.py` | `ScanWorker` 可停止并保证发 finished；新增 `shutdown()` |
 | `app/widgets/test_config_panel.py` | 新增「强制重烧OEM」复选框与 `force_oem()` |
 | `app/main_window.py` | 关窗停止自动控制器/测试线程/手动扫描并等待；连接连续失败与看门狗模态告警；OEM force 透传 |
-| `tests/test_stability_fixes.py` | 线程清理、异常发信号、3 次失败跳过/计数重置、最新扫描复测、芯片冲突、watchdog、OEM 记忆、30 分钟等待、关窗停止、扫描/SFTP 超时（offscreen） |
+| `tests/test_stability_fixes.py` | 线程清理、异常发信号、3 次失败跳过/计数重置、最新扫描复测、芯片冲突、watchdog（60 分钟，长于 30 分钟人工等待）、OEM 记忆、30 分钟等待、关窗停止、扫描/SFTP 超时（offscreen） |
 
 **行为变化**
 
@@ -151,7 +151,7 @@
 - 人工确认项（LED/HDMI/电源键/复位键/RTC）等待 30 分钟，停止自动产测可立即打断，等待期间自动流程保持忙碌。
 - 同一 IP 连续 3 次失败（DTS 或测试失败）弹模态告警并跳过该 IP，继续下一台；IP 消失或重新开始自动产测后计数清零。
 - OEM 每块板只烧一次（按 SN+模板记忆，DUT 写 `/data/.oem_burned_<hash>`）；换模板重烧，勾选「强制重烧OEM」可绕过。
-- busy 超过 30 分钟触发看门狗：弹「自动产测超时」并停止自动产测。
+- busy 超过 60 分钟（严格长于 30 分钟人工等待）触发看门狗：弹「自动产测超时」并停止自动产测。
 
 ---
 
@@ -159,7 +159,7 @@
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **163/163 PASS** |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **164/164 PASS** |
 | 修改脚本 `bash -n` / `sh -n`（含 `test_phoenix.sh`） | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |

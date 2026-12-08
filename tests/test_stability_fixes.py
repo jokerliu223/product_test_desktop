@@ -23,7 +23,8 @@ from PyQt5.QtWidgets import QApplication
 from app.main_window import MainWindow
 from app.models import ssh_client
 from app.models import test_executor as te
-from app.models.auto_runner import AutoDtsWorker, AutoTestController
+from app.models.auto_runner import (
+    DEFAULT_BUSY_TIMEOUT_MS, AutoDtsWorker, AutoTestController)
 from app.models.device_scanner import DeviceScanner
 from app.models.result_store import ResultStore
 from app.widgets.test_execution_panel import TestExecutionPanel
@@ -310,6 +311,16 @@ class TestAutoControllerStability(unittest.TestCase):
         self.assertEqual(len(self.watchdog), 1)
         self.assertIn("超时", self.watchdog[0])
         self.assertFalse(self.ctrl.is_running())
+
+    def test_watchdog_longer_than_manual_wait(self):
+        # 看门狗必须严格大于人工等待上限，否则操作员确认/输入时会被误判超时
+        self.assertEqual(DEFAULT_BUSY_TIMEOUT_MS, 60 * 60 * 1000)
+        self.assertGreater(DEFAULT_BUSY_TIMEOUT_MS,
+                           te.INTERACTIVE_TIMEOUT_SECONDS * 1000)
+        self.assertGreater(DEFAULT_BUSY_TIMEOUT_MS,
+                           te.INPUT_TIMEOUT_SECONDS * 1000)
+        self.assertEqual(AutoTestController()._busy_timeout_ms,
+                         DEFAULT_BUSY_TIMEOUT_MS)
 
 
 # ----------------------------------------------------------------------

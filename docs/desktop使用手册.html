@@ -294,7 +294,7 @@ pre.mermaid { background: transparent; padding: 0; }
 
 <div id="main-content" contenteditable="true">
 
-<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-07</span> | <span id="doc-version">v1.1.0</span></div></h1>
+<h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-08</span> | <span id="doc-version">v1.1.0</span></div></h1>
 <blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-11-30<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
 <hr>
 <h2 id="s-一产品介绍">一、产品介绍</h2>
@@ -610,7 +610,7 @@ SSH 连接 → 重新读取设备当前 DTS（以实际读数为准，不用扫�
 <li><strong>人工项</strong>：自动模式仍等待操作员确认（LED/HDMI 等确认与 SN/MAC 文本输入最长 30 分钟），停止自动产测可立即打断。</li>
 <li><strong>停止</strong>：点击「停止自动产测」或取消勾选，会停止扫描并中止正在运行的测试/DTS 写入。</li>
 <li><strong>手动模式</strong>：手动「扫描设备」保持可用；点「开始测试」会先退出自动产测，避免同时运行两套流程。</li>
-<li><strong>看门狗</strong>：忙碌状态超过 30 分钟会弹「自动产测超时」并停止自动产测。</li>
+<li><strong>看门狗</strong>：忙碌状态超过 60 分钟（严格长于 30 分钟人工等待）会弹「自动产测超时」并停止自动产测。</li>
 </ul>
 <blockquote>自动产测不绕过任何安全门禁：目标芯片必须与设备芯片一致、目标类型必须存在于设备 <code>dts_tool</code> 清单，否则拒绝写入。</blockquote>
 <p><strong>长时间运行已知限制</strong>：</p>
