@@ -1,0 +1,51 @@
+{
+  "product_types": [
+    {
+      "code": "0x01",
+      "line": "SE13",
+      "label": "SE13 S64-A0-A3-10",
+      "product": "SE13",
+      "chip": "CV84X6",
+      "hw_version": "V1.0",
+      "module_type": "S64-A0-A3-10"
+    },
+    {
+      "code": "0x16",
+      "line": "SM13",
+      "label": "SM13",
+      "product": "SM13",
+      "chip": "CV84X6",
+      "hw_version": "V1.0",
+      "module_type": ""
+    }
+  ],
+  "fixed": {
+    "vender": "SOPHGO"
+  },
+  "dts_groups": {
+    "wevb": [
+      "cv84x6_wevb_emmc",
+      "cv84x6_wevb_emmc_64G"
+    ],
+    "se13v1": [
+      "cv84x6_se13v1_8G",
+      "cv84x6_se13v1_16G",
+      "cv84x6_se13v1_24G",
+      "cv84x6_se13v1_32G",
+      "cv84x6_se13v1_64G"
+    ],
+    "sm13v1": [
+      "cv84x6_sm13v1_16G",
+      "cv84x6_sm13v1_24G",
+      "cv84x6_sm13v1_32G",
+      "cv84x6_sm13v1_64G"
+    ]
+  },
+  "default_dts": "cv84x6_se13v1_32G",
+  "mac_prefix": "E0",
+  "reserve_ttl_seconds": 600,
+  "csv_columns": {
+    "sn": ["sn0", "sn1"],
+    "mac": ["mac0", "mac1"]
+  }
+}

@@ -418,7 +418,7 @@ class TestConfigPanelAccessors(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_enabled_cases_and_oem_profile(self):
+    def test_enabled_cases_and_oem_product_type(self):
         panel = TestConfigPanel()
         panel.set_platform("SE13", os.path.join(PLATFORMS, "SE13"))
         # 测试不得改写仓库里的 test_case_config.ini：拦掉落盘调用
@@ -434,7 +434,9 @@ class TestConfigPanelAccessors(unittest.TestCase):
 
         panel.chk_write_oem.setChecked(True)
         self.assertTrue(panel.write_oem())
-        self.assertEqual(panel.oem_profile(), "SE13_default")
+        self.assertEqual(panel.product_type(), "0x01")
+        self.assertEqual(panel.module_type(), "S64-A0-A3-10")
+        self.assertFalse(panel.force_oem())
 
 
 class TestDeviceScanPanelSetDevices(unittest.TestCase):

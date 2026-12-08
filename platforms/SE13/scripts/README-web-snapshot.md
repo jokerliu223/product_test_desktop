@@ -4,7 +4,7 @@
 
 | 项 | 值 |
 |----|----|
-| 快照日期 | 2026-11-27（2026-12-04 同步 Phoenix 端子脚本） |
+| 快照日期 | 2026-11-27（2026-12-04 同步 Phoenix 端子脚本；2026-12-08 同步 burn_oem.sh） |
 | 内容范围 | 仅接口功能测试脚本（性能/稳定性压测脚本已剔除） |
 
 ## 文件清单与 MD5
@@ -12,7 +12,7 @@
 `platforms/SE13/scripts/` 下现有 22 个接口测试脚本的 MD5（`md5sum *.sh` 复算）：
 
 ```
-0b0e8b584eb489807f09d58313eede62  burn_oem.sh
+2786c5e02c5e7037e405cd95d7eb3524  burn_oem.sh
 2253611b0a279773789a553b1948975c  check_emmc.sh
 2afaf2f90ace1c24d5eea1d058f91dc1  hw_status.sh
 f0199c85d86f36474b366cf59e2e5109  se13_usb_4g_combined.sh

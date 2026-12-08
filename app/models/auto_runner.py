@@ -270,7 +270,9 @@ class AutoTestController(QObject):
         self._target = ""
         self._cases: List[str] = []
         self._write_oem = False
-        self._oem_profile = ""
+        self._product_type = ""
+        self._module_type = ""
+        self._force_oem = False
 
         self._cooldown_timer = QTimer(self)
         self._cooldown_timer.setSingleShot(True)
@@ -355,10 +357,13 @@ class AutoTestController(QObject):
         self._paused = not bool(self._target)
 
     def set_enabled_cases(self, cases: list, write_oem: bool,
-                          oem_profile: str):
+                          product_type: str = "", module_type: str = "",
+                          force_oem: bool = False):
         self._cases = list(cases or [])
         self._write_oem = bool(write_oem)
-        self._oem_profile = oem_profile or ""
+        self._product_type = product_type or ""
+        self._module_type = module_type or ""
+        self._force_oem = bool(force_oem)
 
     def enabled_cases(self) -> list:
         return list(self._cases)

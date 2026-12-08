@@ -1,6 +1,6 @@
 # Sophgo 产测工具 — 开发/部署说明
 
-> **版本**: v1.1.0 | **日期**: 2026-11-30
+> **版本**: v1.1.0 | **日期**: 2026-12-08
 > **面向产线操作员的完整使用手册**：[docs/desktop使用手册.md](docs/desktop使用手册.md)（扫描、DTS、接口测试、结果查询、FAQ）
 > **适用产品**: SE9 (BM1688/CV186AH) / SE13 (CV84X6)
 > **运行环境**: Windows 10/11（完全离线）
@@ -166,27 +166,43 @@ DTS 类型决定 DUT 该烧录哪一份设备树，测试前必须先选对。
 - **选中即要求硬件在位（缺失判 FAIL）**：桌面端只执行被勾选/启用的用例；一旦用例被选中，4G 模块、WiFi 网卡、SSD、USB 存储等硬件缺失即判 **FAIL**（通常为接口识别问题），不再以 SKIP 放过。
 - **SSD 裸盘会被自动分区/格式化**：`test_ssd.sh` 检测到无分区的 NVMe 裸盘时，会自动 `fdisk` 分区并 `mkfs.ext4` 格式化 `/dev/nvme0n1p1`，**该 SSD 上原有数据会被清空**；分区/格式化失败记录 FAIL 及原因。
 
-### 3.6 OEM 信息模板（SE13）
+### 3.6 OEM 号池与烧录（SE13 / SM13）
 
-SE13 的 OEM/SN/MAC 由 `burn_oem` 一次性写入。模板放在 `platforms/<平台>/oem/*.ini`，文件名（不含 `.ini`）即界面下拉框里的模板名：
+OEM/SN/MAC 由 `burn_oem.sh` 一次性写入。桌面版已对齐 Web 的**号池（pool）机制**，不再使用 `oem/*.ini` 模板：
 
-```ini
-# platforms/SE13/oem/SE13_default.ini
-[default]
-PRODUCT_TYPE = 0x12
-MODULE_TYPE = SE13
-VENDER = SOPHGO
-DTS_TYPE = cv84x6_se13v1_32G
-HW_VERSION = V1
-PRODUCT = SE13
-CHIP = CV84X6
-```
+**规则文件**：`platforms/SE13/oem/oem_rules.json`（纯 JSON，不依赖 PyYAML）
 
-- 解析规则：跳过空行、`#` 注释和 `[section]` 行，其余按 `key = value` 顺序读取；每项执行一次 `./burn_oem.sh <key> <value>`，全部返回 `QA_PASS_OEM` 才算通过，任一失败会在结果详情中列出键名与原因。
-- 界面操作：勾选「写入OEM」后，「模板」下拉框才会启用；未选择模板直接开始时执行器会报「未选择 OEM 配置模板」。
-- **`DTS_TYPE` 自动同步**：若已在「DTS配置」中选定目标，程序会用该目标覆盖模板里的 `DTS_TYPE`（键名大小写不敏感），避免烧完 OEM 后设备 DTS 被改回模板值。
-- **模板值仅为占位**：`SE13_default.ini` 中的 `PRODUCT_TYPE` / `MODULE_TYPE` / `VENDER` / `HW_VERSION` / `PRODUCT` / `CHIP` 必须由产线按实际产品确认后使用，禁止直接照抄。SE9 目前没有 OEM 模板，勾选「写入OEM」会因未选择模板而失败。
-- **一块板只烧一次**：烧录成功后按 `(SN, 模板)` 记忆，同时在 DUT 的 `/data/.oem_burned_<hash>` 写入标记；同一块板用同一模板复测时记 SKIP「本板 OEM 已烧录」。更换模板/批次（SN 或模板变化）会重新烧录；需要强制重烧（如复用芯片）时勾选界面上的「强制重烧OEM」。
+| 字段 | 说明 |
+|------|------|
+| `product_types` | 产品类型：`0x01` = SE13 S64-A0-A3-10；`0x16` = SM13（`module_type` 暂空，由操作员填写） |
+| `fixed.vender` | 固定 VENDER（`SOPHGO`） |
+| `dts_groups` / `default_dts` | DTS 分组与默认目标（与 `dts_catalog.ini` 一致） |
+| `mac_prefix` | MAC 前缀（`E0`，导入时校验 12 位十六进制） |
+| `reserve_ttl_seconds` | 号池占用超时（默认 600 秒，超时自动释放） |
+| `csv_columns` | 号池列名（`sn0,sn1` / `mac0,mac1`） |
+
+**号池数据（公开仓库只放样例）**
+
+| 文件 | 用途 | 是否入库 |
+|------|------|---------|
+| `platforms/SE13/oem/sn_pool.csv` | 真实 SN 号池（本机放置） | ❌ 已在 `.gitignore` |
+| `platforms/SE13/oem/mac_pool.csv` | 真实 MAC 号池（本机放置） | ❌ 已在 `.gitignore` |
+| `platforms/SE13/oem/bindings*.csv` | 导出/归档的绑定记录 | ❌ 已在 `.gitignore` |
+| `sn_pool.sample.csv` / `mac_pool.sample.csv` | 演示数据（`DEMO…` / `E0A5D0…`） | ✅ 仅样例 |
+
+- 导入时**优先真实号池** `sn_pool.csv` / `mac_pool.csv`，不存在才回退到 `*.sample.csv`，保证新 checkout 与单元测试可直接运行。
+- 导入后写入 `results.db` 的 `oem_sn_pool` / `oem_mac_pool`，按号唯一、可重复导入（幂等）。
+- **真实 SN/MAC 属于生产数据，绝不提交到仓库**；产线把 CSV 放在 exe/repo 同目录的 `platforms/SE13/oem/` 下即可。
+
+**界面与流程**
+
+- 主工具栏「OEM烧录」：选择设备（扫描结果或手工 IP）、产品线（SE13/SM13）、产品类型、MODULE_TYPE、DTS_TYPE；从 SN/MAC 池各选一个未使用的号，预览后烧录。设备已有 SN 时默认拦截，必须勾选「强制重烧」。
+- 「写入OEM」：测试面板勾选后选择**产品类型**；SM13 额外显示 `MODULE_TYPE` 输入框（必须填写）。烧录前读板上现有 OEM，已有 SN 则记 SKIP「本板已烧录」，勾选「强制重烧OEM」才继续。
+- 自动产测：每台板走同一路径，从号池分配下一对 SN/MAC，烧录一次并写入绑定表。
+- 烧录顺序与 Web 一致：`PRODUCT, VENDER, CHIP, HW_VERSION, PRODUCT_TYPE, MODULE_TYPE, DTS_TYPE, SN0, SN1, MAC0, MAC1`；每项执行 `burn_oem.sh <KEY> <VALUE>`，输出 `QA_PASS_OEM` 才算通过。
+- 成功：号池行标记 `used`，写入 `oem_bindings`（result=`ok`）；失败/已有 SN 中止：释放 reservation，失败时记录 `result=fail`。
+- `DTS_TYPE` 始终取「DTS配置」当前目标；未配置时回落到 `default_dts`。
+- `burn_oem.sh` 已于 2026-12-08 同步 Web 新版（修复 SN0/SN1 回读校验键名与 MAC 十六进制归一）。
 
 ---
 
@@ -245,10 +261,10 @@ CHIP = CV84X6
 │ ☑ 以太网  ☐ 4G  ☐ 5G  ☐ WiFi    │
 └──────────────────────────────────┘
 
-☑ 写入OEM  模板: [SE13_default ▾]        [ 开始测试 ]
+☑ 写入OEM  产品类型: [0x01 SE13 S64-A0-A3-10 ▾]  MODULE_TYPE: [S64-A0-A3-10]  ☐ 强制重烧OEM   [ 开始测试 ]
 ```
 
-- **写入OEM**：默认不勾选。SE13 的 OEM/SN/MAC 由 `burn_oem` 按模板逐项写入：勾选后需在右侧「模板」下拉框选择 `platforms/SE13/oem/*.ini`（默认 `SE13_default`），`DTS_TYPE` 会自动同步为「DTS配置」当前目标；模板值仅为占位，量产前必须按实际产品确认。SE9 首次测试或更换 eMMC 后需勾选（SE9 暂无 OEM 模板）
+- **写入OEM**：默认不勾选。勾选后选择产品类型（`0x01` SE13 / `0x16` SM13），程序从号池取下一对 SN/MAC 并逐项写入 `burn_oem.sh`；SM13 必须填写 `MODULE_TYPE`。板上已有 SN 时默认记 SKIP「本板已烧录」，勾选「强制重烧OEM」才继续。号池/规则说明见 [3.6](#36-oem-号池与烧录se13--sm13)。
 - **外设(人工)**：执行时弹出确认对话框，工人在设备端确认
 
 ### 4.4 执行测试
@@ -429,7 +445,7 @@ desktop/
 │   │   └── scripts/   ← 测试 bash 脚本
 │   └── SE13/
 │       ├── config/
-│       ├── oem/       ← OEM 写入模板 *.ini
+│       ├── oem/       ← oem_rules.json + 号池样例（真实号池本地放置，不入库）
 │       └── scripts/
 ├── build/
 │   └── product_test.spec    ← PyInstaller 配置
@@ -502,6 +518,7 @@ C:\sophgo_factory_test\
 | 版本 | 日期 | 说明 |
 |------|------|------|
 | v1.0.0 | 2026-11 | 初始版本，支持 SE9/SE13 接口测试 |
+| v1.1.0 | 2026-12-08 | OEM 烧录对齐 Web 号池：产品类型 0x01/0x16、SN/MAC 池占用与绑定、真实号池不入库、已有 SN 拦截与强制重烧 |
 
 ---
 

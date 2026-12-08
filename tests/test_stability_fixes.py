@@ -6,7 +6,7 @@
 - AutoTestController：连续 3 次失败告警并跳过该 IP、IP 消失后重置计数、
   冷却复测使用最新扫描结果、芯片冲突拒绝写盘、stop 清理已结束 worker、
   busy 看门狗；
-- OEM 记忆：同 SN+模板跳过、换模板重烧、强制重烧、DUT marker 生效；
+- OEM 号池：本板已有 SN 默认 SKIP、强制重烧、成功/失败上报；
 - 人工确认等待 30 分钟；
 - 关窗停止所有 worker；扫描/ SFTP 超时基础防护。
 """
@@ -327,112 +327,68 @@ class TestAutoControllerStability(unittest.TestCase):
 # OEM 记忆
 # ----------------------------------------------------------------------
 
-class _OemConfig:
-    def __init__(self, pairs):
-        self._pairs = pairs
+class _FakeOemService:
+    """OEM 号池门面的假实现：只记录调用，不碰数据库/设备"""
 
-    def get_oem_pairs(self, profile):
-        return list(self._pairs)
-
-
-class _OemRunner:
-    def __init__(self):
+    def __init__(self, existing=None, result=None):
+        self.existing = dict(existing or {})
+        self.result = dict(result or {"success": True, "message": "ok",
+                                      "fields": []})
         self.calls = []
 
-    def run_ssh(self, ssh, case_name, work_dir="", timeout=None,
-                extra_args=""):
-        self.calls.append((case_name, extra_args))
-        return {"result": "pass", "output": "QA_PASS_OEM", "duration": 0.1}
+    def read_oem_from_ssh(self, _ssh):
+        return dict(self.existing)
+
+    def allocate_and_burn(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return dict(self.result)
 
 
-class _OemSSH:
-    def __init__(self, sn="SN123", marker=False):
-        self.sn = sn
-        self.marker = marker
-
-    def exec_cmd(self, cmd, timeout=30, sudo=False, sudo_password=""):
-        if "mmcblk0boot1" in cmd and "skip=0" in cmd:
-            if self.sn:
-                return self.sn + "\n", "", 0
-            return "", "read failed", 1
-        if "test -f" in cmd:
-            return ("yes\n" if self.marker else "no\n"), "", 0
-        if cmd.startswith("touch "):
-            self.marker = True
-            return "", "", 0
-        return "", "", 1
-
-    def close(self):
-        pass
-
-
-class TestOemMemo(unittest.TestCase):
+class TestOemPoolFlow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def setUp(self):
-        te.reset_oem_memo()
-
-    def _burn(self, profile="SE13_default", force=False, ssh=None,
-              runner=None):
-        thread = _make_thread(platform="SE13", platform_dir=SE13_DIR,
-                              write_oem=True, oem_profile=profile,
-                              force_oem=force)
+    def _burn(self, service, force=False):
+        thread = _make_thread(
+            platform="SE13", platform_dir=SE13_DIR, write_oem=True,
+            product_type="0x01", module_type="S64-A0-A3-10",
+            force_oem=force, oem_service=service)
         thread.result_store = _FakeStore()
-        thread.config_svc = _OemConfig(
-            [("PRODUCT_TYPE", "0x12"), ("DTS_TYPE", "cv84x6_se13v1_32G")])
-        thread.ssh = ssh or _OemSSH()
-        thread.runner = runner or _OemRunner()
         results = []
         thread.case_result_signal.connect(
             lambda ip, case, res, detail, dur:
             results.append((case, res, detail)))
         ok = thread._handle_burn_oem("/data/SE13_test_files")
-        return ok, thread, results
+        return ok, results
 
-    def test_same_sn_and_profile_skips(self):
-        ok1, _, results1 = self._burn()
-        self.assertTrue(ok1)
-        self.assertEqual(len(results1), 1)
-        self.assertEqual(results1[0][1], "pass")
-
-        runner = _OemRunner()
-        ok2, _, results2 = self._burn(runner=runner)
-
-        self.assertTrue(ok2)
-        self.assertEqual(runner.calls, [])   # 没有再次执行 burn_oem.sh
-        self.assertEqual(results2[0], ("burn_oem", "skip", "本板 OEM 已烧录"))
-
-    def test_changed_profile_burns_again(self):
-        self._burn(profile="SE13_default")
-        runner = _OemRunner()
-
-        ok, _, results = self._burn(profile="batch_2", runner=runner)
-
+    def test_existing_sn_skips_without_reserving(self):
+        service = _FakeOemService(existing={"sn0": "OLD-SN"})
+        ok, results = self._burn(service)
         self.assertTrue(ok)
-        self.assertTrue(runner.calls)        # 换模板必须重烧
+        self.assertEqual(service.calls, [])
+        self.assertEqual(results, [("burn_oem", "skip", "本板已烧录")])
+
+    def test_force_allocates_from_pool(self):
+        service = _FakeOemService(existing={"sn0": "OLD-SN"})
+        ok, results = self._burn(service, force=True)
+        self.assertTrue(ok)
+        self.assertEqual(len(service.calls), 1)
+        self.assertTrue(service.calls[0][1]["force"])
         self.assertEqual(results[0][1], "pass")
 
-    def test_force_burns_again(self):
-        self._burn()
-        runner = _OemRunner()
-
-        ok, _, results = self._burn(force=True, runner=runner)
-
+    def test_allocation_success_reports_pass(self):
+        service = _FakeOemService()
+        ok, results = self._burn(service)
         self.assertTrue(ok)
-        self.assertTrue(runner.calls)
         self.assertEqual(results[0][1], "pass")
 
-    def test_dut_marker_survives_session(self):
-        # 内存记忆清空后，DUT 上的 marker 仍应让本板跳过
-        te.reset_oem_memo()
-        runner = _OemRunner()
-        ok, _, results = self._burn(ssh=_OemSSH(marker=True), runner=runner)
-
-        self.assertTrue(ok)
-        self.assertEqual(runner.calls, [])
-        self.assertEqual(results[0][2], "本板 OEM 已烧录")
+    def test_allocation_failure_reports_fail(self):
+        service = _FakeOemService(
+            result={"success": False, "message": "号池为空"})
+        ok, results = self._burn(service)
+        self.assertFalse(ok)
+        self.assertEqual(results, [("burn_oem", "fail", "号池为空")])
 
 
 # ----------------------------------------------------------------------

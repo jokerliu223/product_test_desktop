@@ -277,7 +277,7 @@ pre.mermaid { background: transparent; padding: 0; }
     <a href="#s-73-dts-目录platformsconfigdtscatalogini" class="toc-h3">7.3 DTS 目录（`platforms/&lt;平台&gt;/config/dts_catalog.ini`）</a>
     <a href="#s-74-se13-网络脚本说明" class="toc-h3">7.4 SE13 网络脚本说明</a>
     <a href="#s-75-se13-硬件策略" class="toc-h3">7.5 SE13 硬件策略</a>
-    <a href="#s-76-oem-写入模板platformsoemini" class="toc-h3">7.6 OEM 写入模板（`platforms/&lt;平台&gt;/oem/*.ini`）</a>
+    <a href="#s-76-oem-规则与号池platformsoem" class="toc-h3">7.6 OEM 规则与号池（`platforms/&lt;平台&gt;/oem/`）</a>
     <a href="#s-八常见问题">八、常见问题</a>
     <a href="#s-九windows-打包">九、Windows 打包</a>
     <a href="#s-91-环境" class="toc-h3">9.1 环境</a>
@@ -295,7 +295,7 @@ pre.mermaid { background: transparent; padding: 0; }
 <div id="main-content" contenteditable="true">
 
 <h1 class="doc-title-wrap" id="doc-title-wrap"><span id="doc-title">Sophgo 桌面产测工具使用手册</span><div class="title-meta"><span id="doc-author">产测团队</span> | <span id="doc-date">2026-12-08</span> | <span id="doc-version">v1.1.0</span></div></h1>
-<blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-11-30<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
+<blockquote><strong>版本</strong>：v1.1.0　<strong>日期</strong>：2026-12-08<br><strong>适用产品</strong>：SE9（BM1688 / CV186AH）、SE13（CV84X6）<br><strong>运行环境</strong>：Windows 10/11（完全离线可用）<br><strong>配套文档</strong>：<code>README.md</code>（开发/部署）、<code>gerrit_version.md</code>（变更记录）</blockquote>
 <hr>
 <h2 id="s-一产品介绍">一、产品介绍</h2>
 <h3 id="s-11-工具用途">1.1 工具用途</h3>
@@ -309,13 +309,14 @@ pre.mermaid { background: transparent; padding: 0; }
 <h3 id="s-13-核心能力">1.3 核心能力</h3>
 <ul>
 <li><strong>DTS 配置</strong>：按平台选择 DTS 版本 / 芯片 / 内存容量，测试前自动比对并支持一键配置+重启。</li>
+<li><strong>OEM 号池</strong>：SN/MAC 号池占用/释放/绑定，按产品类型 <code>0x01</code>(SE13) / <code>0x16</code>(SM13) 烧录，已有 SN 默认拦截，支持强制重烧。</li>
 <li><strong>接口测试</strong>：7 组测试项，自动脚本 + 人工确认，逐台并发执行。</li>
 <li><strong>结果查询</strong>：按平台/IP 筛选，双击查看每项耗时、输出与失败原因，支持 CSV 导出。</li>
 <li><strong>完全离线</strong>：不访问外网，仅需 PC 与 DUT 同网段。</li>
 </ul>
 <h3 id="s-14-界面总览">1.4 界面总览</h3>
 <div class="diagram">┌──────────────────────────────────────────────────────────────┐
-│ 平台: [SE9 ▾]                      [DTS配置] [编辑配置] [设置] │
+│ 平台: [SE9 ▾]              [DTS配置] [OEM烧录] [编辑配置] [设置] │
 ├──────────┬───────────────────────────────────────────────────┤
 │ 接口测试 │  IP 范围: [192.168.150.1] ~ [192.168.150.254]      │
 │ 结果查询 │  用户/密码/端口        [扫描设备]                  │
@@ -534,10 +535,20 @@ RS232 TX (Pin182) ──→ RS232 RX (Pin178)</div>
 <blockquote>SE13 音频为<strong>片内回环</strong>（<code>group1_loopback</code> / <code>group2_loopback</code>），<code>check_audio_all.sh</code> 依次跑 case_a + case_b，用 8ch 参考音频比对，约 30s，不需要外接耳麦。</blockquote>
 <ul>
 <li><strong>全选 / 取消全选</strong>：工具栏按钮。</li>
-<li><strong>写入OEM</strong>：SE13 默认关闭。勾选后需在右侧「模板」下拉框选择 <code>platforms/SE13/oem/*.ini</code>（默认 <code>SE13_default</code>），程序按模板逐项执行 <code>./burn_oem.sh <key> <value></code>；<code>DTS_TYPE</code> 会自动同步为「DTS配置」当前目标。模板值仅为占位，量产前必须按实际产品确认。SE9 首次测试或更换 eMMC 后勾选（SE9 暂无 OEM 模板，勾选后会提示「未选择 OEM 配置模板」）。</li>
-<li><strong>强制重烧OEM</strong>：默认不勾选，仅在勾选「写入OEM」时可用。同一块板（相同 SN + 相同模板）烧录成功后会自动跳过；换批次/复用芯片需勾选此项强制重烧。</li>
+<li><strong>写入OEM</strong>：SE13/SM13 默认关闭。勾选后选择<strong>产品类型</strong>：<code>0x01</code> = SE13 S64-A0-A3-10，<code>0x16</code> = SM13（此时显示 <code>MODULE_TYPE</code> 输入框，<strong>必须手工填写</strong>）。程序从号池取下一对 SN/MAC，按固定顺序逐项执行 <code>burn_oem.sh <KEY> <VALUE></code>；<code>DTS_TYPE</code> 自动取「DTS配置」当前目标。</li>
+<li><strong>强制重烧OEM</strong>：默认不勾选，仅在勾选「写入OEM」时可用。板上已有 SN 时默认记 SKIP「本板已烧录」；换批次/复用芯片需勾选此项强制重烧。</li>
 <li>勾选「写入OEM」且已配置 DTS 时会提示：<code>burn_oem</code> 与 <code>dts_tool</code> 写同一地址，可能覆盖 DTS。</li>
 </ul>
+<h4 id="s-451-oem-烧录弹窗工具栏oem烧录">4.5.1 OEM 烧录弹窗（工具栏「OEM烧录」）</h4>
+<p>用于量产前单独烧录/查询 OEM，也可在接口测试的「写入OEM」流程中自动完成。</p>
+<table>
+<tr><th>区域</th><th>内容</th></tr>
+<tr><td>参数</td><td>设备（扫描结果或手工 IP）、产品线（SE13 / SM13）、产品类型（<code>0x01</code> / <code>0x16</code>）、MODULE_TYPE（可编辑，SM13 必填）、DTS_TYPE（按分组选择）</td></tr>
+<tr><td>当前 OEM</td><td>只读展示板上已有 SN0/SN1、MAC0/MAC1、PRODUCT_TYPE、MODULE_TYPE、DTS_TYPE</td></tr>
+<tr><td>SN 池 / MAC 池</td><td>显示未使用/占用/已用状态；只有 <code>unused</code> 可选</td></tr>
+<tr><td>操作</td><td>[刷新] [烧录] [关闭]；已有 SN 时必须勾选「强制重烧」才能继续</td></tr>
+</table>
+<p>烧录成功：号池行标记 <code>used</code>，并写入 <code>oem_bindings</code> 绑定表；失败或已有 SN 中止：自动释放本次占用，失败时记录一条 <code>result=fail</code> 的绑定。</p>
 <h3 id="s-46-开始测试">4.6 开始测试</h3>
 <p>点击「开始测试」后自动：</p>
 <pre><code>SSH 连接 → 上传测试文件（始终最先） → 烧录 → 自动测试
@@ -637,7 +648,7 @@ SSH 连接 → 重新读取设备当前 DTS（以实际读数为准，不用扫�
 <h3 id="s-53-导出-csv">5.3 导出 CSV</h3>
 <p>选中一条记录 → 点击「导出」→ 选择保存路径。</p>
 <h3 id="s-54-数据库位置">5.4 数据库位置</h3>
-<p><code><exe 同目录>/results.db</code>（SQLite）。表：<code>test_runs</code>、<code>test_results</code>、<code>app_settings</code>。</p>
+<p><code><exe 同目录>/results.db</code>（SQLite）。表：<code>test_runs</code>、<code>test_results</code>、<code>app_settings</code>，以及 OEM 号池相关 <code>oem_sn_pool</code>、<code>oem_mac_pool</code>、<code>oem_bindings</code>、<code>oem_settings</code>。</p>
 <hr>
 <h2 id="s-六软件设置">六、软件设置</h2>
 <table>
@@ -687,23 +698,36 @@ cv84x6 = 8G,16G,24G,32G,64G</code></pre>
 <li><strong>选中</strong>的 4G / WiFi / SSD / U 盘测试，硬件缺失 → FAIL。</li>
 <li>空 NVMe SSD → 自动分区 + <code>mkfs.ext4</code>（<strong>数据会被清空</strong>），随后挂载读写测试。</li>
 </ul>
-<h3 id="s-76-oem-写入模板platformsoemini">7.6 OEM 写入模板（<code>platforms/<平台>/oem/*.ini</code>）</h3>
-<pre><code># platforms/SE13/oem/SE13_default.ini
-[default]
-PRODUCT_TYPE = 0x12
-MODULE_TYPE = SE13
-VENDER = SOPHGO
-DTS_TYPE = cv84x6_se13v1_32G
-HW_VERSION = V1
-PRODUCT = SE13
-CHIP = CV84X6</code></pre>
+<h3 id="s-76-oem-规则与号池platformsoem">7.6 OEM 规则与号池（<code>platforms/<平台>/oem/</code>）</h3>
+<p>桌面版已对齐 Web 的号池机制，<strong>不再使用 <code>oem/*.ini</code> 模板</strong>。</p>
+<p><strong>规则文件</strong> <code>oem_rules.json</code>（JSON，无 YAML 依赖）：</p>
+<pre><code>{
+  "product_types": [
+    {"code": "0x01", "line": "SE13", "label": "SE13 S64-A0-A3-10",
+     "product": "SE13", "chip": "CV84X6", "hw_version": "V1.0",
+     "module_type": "S64-A0-A3-10"},
+    {"code": "0x16", "line": "SM13", "label": "SM13",
+     "product": "SM13", "chip": "CV84X6", "hw_version": "V1.0",
+     "module_type": ""}
+  ],
+  "fixed": {"vender": "SOPHGO"},
+  "default_dts": "cv84x6_se13v1_32G",
+  "mac_prefix": "E0",
+  "reserve_ttl_seconds": 600,
+  "csv_columns": {"sn": ["sn0", "sn1"], "mac": ["mac0", "mac1"]}
+}</code></pre>
 <ul>
-<li>文件名（不含 <code>.ini</code>）即界面「模板」下拉框的选项；切换平台时自动重新扫描该目录。</li>
-<li>解析时跳过空行、<code>#</code>/<code>;</code> 注释和 <code>[section]</code> 行，其余按 <code>key = value</code> 顺序逐项执行 <code>./burn_oem.sh <key> <value></code>；全部返回 <code>QA_PASS_OEM</code> 才判 PASS，失败项会连同原因写入结果详情。</li>
-<li>勾选「写入OEM」才能选择模板；未选择模板（或平台无模板）时执行器直接判 FAIL：「未选择 OEM 配置模板」。</li>
-<li><strong><code>DTS_TYPE</code> 自动同步</strong>：已配置 DTS 目标时，程序用该目标覆盖模板的 <code>DTS_TYPE</code>，保证 OEM 与 DTS 两个入口写入的值一致。</li>
-<li><code>SE13_default.ini</code> 中的值<strong>只是占位模板</strong>，产线必须按实际产品确认 <code>PRODUCT_TYPE</code> / <code>MODULE_TYPE</code> / <code>VENDER</code> / <code>HW_VERSION</code> / <code>PRODUCT</code> / <code>CHIP</code> 后再量产使用。</li>
-<li><strong>一块板只烧一次</strong>：烧录成功后按 <code>(SN, 模板)</code> 记忆，并在 DUT 写 <code>/data/.oem_burned_<hash></code> 标记；同板同模板复测记 SKIP「本板 OEM 已烧录」。换模板/换批次会重新烧录；复用芯片等场景可勾选「强制重烧OEM」绕过记忆。</li>
+<li><strong>产品类型</strong>：<code>0x01</code> = SE13；<code>0x16</code> = SM13。SM13 的 <code>MODULE_TYPE</code> 暂空，界面必须手工填写；未知产品类型直接报错。</li>
+<li><strong>DTS 分组</strong>：<code>wevb</code> / <code>se13v1</code> / <code>sm13v1</code>，与 <code>dts_catalog.ini</code> 一致；未指定时使用 <code>default_dts</code>。</li>
+<li><strong>号池文件</strong>：<code>sn_pool.csv</code>（<code>sn0,sn1</code>）、<code>mac_pool.csv</code>（<code>mac0,mac1</code>，12 位十六进制且以 <code>E0</code> 开头）。</li>
+<li>真实号池放在本机 <code>platforms/SE13/oem/</code>，<strong>已在 <code>.gitignore</code> 中排除，绝不提交</strong>；</li>
+<li>仓库只带 <code>sn_pool.sample.csv</code> / <code>mac_pool.sample.csv</code>（<code>DEMO…</code> / <code>E0A5D0…</code> 演示数据），真实文件缺失时自动回退样例；</li>
+<li>绑定归档 <code>bindings*.csv</code> 同样不入库。</li>
+<li><strong>导入</strong>：号池为空时自动导入到 <code>results.db</code>；按号唯一、可重复导入（幂等）。</li>
+<li><strong>占用</strong>：烧录前 <code>reserve</code> 占用一对 SN/MAC（默认 600 秒超时自动释放）；失败/已有 SN 中止时 <code>release</code>。</li>
+<li><strong>绑定</strong>：成功写 <code>oem_bindings</code>（<code>result=ok</code>），失败写 <code>result=fail</code>；绑定表可按产品线/IP 查询。</li>
+<li><strong>烧录顺序</strong>：<code>PRODUCT, VENDER, CHIP, HW_VERSION, PRODUCT_TYPE, MODULE_TYPE, DTS_TYPE, SN0, SN1, MAC0, MAC1</code>，每项输出 <code>QA_PASS_OEM</code> 才判 PASS。</li>
+<li><strong>已有 SN 拦截</strong>：板上已有 SN/DEVICE_SN 时默认 SKIP「本板已烧录」，勾选「强制重烧」才覆盖。</li>
 </ul>
 <hr>
 <h2 id="s-八常见问题">八、常见问题</h2>
@@ -763,6 +787,7 @@ pyinstaller build\product_test.spec --clean -y</code></pre>
 <tr><th>版本</th><th>日期</th><th>说明</th></tr>
 <tr><td>v1.0.0</td><td>2026-11</td><td>初版：SE9/SE13 接口测试、结果查询</td></tr>
 <tr><td>v1.1.0</td><td>2026-11-30</td><td>DTS 配置与比对、SE13 对齐 Web、离线加固、结果失败原因/颜色、执行左右布局、完成弹窗</td></tr>
+<tr><td>v1.1.0</td><td>2026-12-08</td><td>OEM 烧录对齐 Web 号池：产品类型 0x01/0x16、SN/MAC 池占用与绑定、真实号池不入库、已有 SN 拦截与强制重烧、工具栏「OEM烧录」</td></tr>
 </table>
 <hr>
 <h2 id="s-十一参考资料">十一、参考资料</h2>

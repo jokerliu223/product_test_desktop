@@ -8,3 +8,8 @@ dist/
 build/dist/
 .superpowers/
 .pytest_cache/
+
+# OEM 真实号池/绑定数据：只在本机运行目录，绝不进版本库（仓库只保留 *.sample.csv）
+platforms/*/oem/sn_pool.csv
+platforms/*/oem/mac_pool.csv
+platforms/*/oem/bindings*.csv

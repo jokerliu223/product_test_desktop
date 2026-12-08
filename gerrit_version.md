@@ -1,6 +1,6 @@
 # gerrit_version.md — 桌面产测工具变更记录
 
-> 版本：v1.1.0　日期：2026-11-30
+> 版本：v1.1.0　日期：2026-12-08
 > 适用：`product_test_desktop`（Windows 桌面产测工具，PyQt5）
 > 基线：v1.0.0（SE9/SE13 接口测试初版）
 
@@ -16,8 +16,9 @@
 | REQ-004 | 桌面版可完全离线运行；移除内网信息；选中但缺失的硬件判 FAIL；空 SSD 自动分区+格式化 | ✅ |
 | REQ-005 | SE13 网络测试适配桌面拓扑：eth1 上传链路只读，eth0 自动配置可用局域网 IP 并在退出时恢复 | ✅ |
 | REQ-006 | Phoenix 端子测试对齐 Web：新增 `test_phoenix.sh`（CAN ↔ RS232/RS485 双向），默认关闭，哨兵 `QA_PASS_PHOENIX` / `QA_FAIL_PHOENIX` | ✅ |
-| REQ-007 | OEM 模板机制：`platforms/<平台>/oem/*.ini`、界面模板下拉框、逐项 `burn_oem.sh <key> <value>`、`DTS_TYPE` 跟随 DTS 目标 | ✅ |
+| REQ-007 | OEM 模板机制：`platforms/<平台>/oem/*.ini`、界面模板下拉框、逐项 `burn_oem.sh <key> <value>`、`DTS_TYPE` 跟随 DTS 目标（**已由 REQ-009 取代**） | ✅ |
 | REQ-008 | 自动产测：启动后持续扫描，逐台检查/写入 DTS 并测试；同一台设备冷却后复测；停止按钮可中止扫描与测试 | ✅ |
+| REQ-009 | OEM 烧录对齐 Web 号池：`oem_rules.json`（`0x01` SE13 / `0x16` SM13）、SN/MAC 池占用/释放/绑定、样例与真实号池隔离（真实数据不入库）、已有 SN 拦截 + 强制重烧、工具栏「OEM烧录」弹窗、测试/自动模式按产品类型烧录 | ✅ |
 
 ---
 
@@ -119,7 +120,7 @@
 | `app/models/auto_runner.py` | 新增 `AutoScanWorker`（循环扫描）、`AutoDtsWorker`（单台重读 DTS + 必要时写入/重启）、`AutoTestController`（串行状态机、冷却复测、停止）；worker 工厂为类级测试 seam |
 | `app/main_window.py` | 工具栏「自动产测」复选框（默认勾选）+「停止自动产测」+ 状态标签；启动后延迟自动开始；无目标先弹 DTS 配置；连接扫描结果/测试完成/停止；`closeEvent` 停止后台线程 |
 | `app/widgets/device_scan_panel.py` | 新增 `set_devices()`（自动扫描结果入表，并保留手动勾选）与 `scan_params()` |
-| `app/widgets/test_config_panel.py` | 新增公共 `enabled_cases()` / `write_oem()` / `oem_profile()`，与手动开始共用 |
+| `app/widgets/test_config_panel.py` | 新增公共 `enabled_cases()` / `write_oem()` / `product_type()` / `module_type()` / `force_oem()`，与手动开始共用 |
 | `app/widgets/test_execution_panel.py` | 新增公共 `abort()`，供自动产测停止时中断测试 |
 | `tests/test_auto_runner.py` | 控制器状态机、扫描线程停止/错误、DTS 线程各分支、工具栏与配置面板公共接口（offscreen） |
 
@@ -150,8 +151,31 @@
 - 结果弹窗保持模态（有人值守）；`notify_test_finished` 只在弹窗关闭（含 X/Esc）后执行。
 - 人工确认项（LED/HDMI/电源键/复位键/RTC）等待 30 分钟，停止自动产测可立即打断，等待期间自动流程保持忙碌。
 - 同一 IP 连续 3 次失败（DTS 或测试失败）弹模态告警并跳过该 IP，继续下一台；IP 消失或重新开始自动产测后计数清零。
-- OEM 每块板只烧一次（按 SN+模板记忆，DUT 写 `/data/.oem_burned_<hash>`）；换模板重烧，勾选「强制重烧OEM」可绕过。
+- OEM 每块板只烧一次：烧录前读板上 SN，已有 SN 默认 SKIP「本板已烧录」；勾选「强制重烧OEM」才继续（不再使用内存 memo / DUT marker）。
 - busy 超过 60 分钟（严格长于 30 分钟人工等待）触发看门狗：弹「自动产测超时」并停止自动产测。
+
+### 9. OEM 号池对齐 Web（2026-12-08）
+
+| 文件 | 说明 |
+|------|------|
+| `platforms/SE13/scripts/burn_oem.sh` | 同步 Web 新版（md5 `2786c5e0…`）：修复 SN0/SN1 回读校验键名（SN / DEVICE_SN）与 MAC 十六进制归一 |
+| `platforms/SE13/oem/oem_rules.json` | 规则：产品类型 `0x01`(SE13 S64-A0-A3-10) / `0x16`(SM13，module 暂空)、固定 VENDER、DTS 分组、默认 DTS、MAC 前缀 `E0`、占用 TTL 600s、CSV 列名 |
+| `platforms/SE13/oem/sn_pool.sample.csv` / `mac_pool.sample.csv` | 仓库内仅样例（`DEMO…` / `E0A5D0…`）；真实号池与 `bindings*.csv` 已加入 `.gitignore` |
+| `app/models/oem_service.py` | `load_rules`（JSON，无 PyYAML）、`OemStore`（`oem_sn_pool` / `oem_mac_pool` / `oem_bindings` / `oem_settings`，与 `results.db` 同库）、`OemBurner`、`OemService` 门面 |
+| `app/dialogs/oem_burn_dialog.py` | 设备/产品线/产品类型/MODULE_TYPE/DTS 分组、当前 OEM 只读、SN/MAC 池、已选预览、强制重烧、刷新/烧录/关闭 |
+| `app/main_window.py` | 工具栏「OEM烧录」按钮；测试启动参数改为 `product_type/module_type/force_oem`；自动产测透传 |
+| `app/widgets/test_config_panel.py` | 「模板」下拉框 → 产品类型下拉框 + SM13 MODULE_TYPE 输入框；信号携带 5 个参数 |
+| `app/models/test_executor.py` | `_handle_burn_oem` 改为 `OemService.allocate_and_burn`；移除 INI 模板/内存 memo/marker 逻辑 |
+| `app/models/config_service.py` | 删除 OEM INI 解析（`get_oem_profiles` / `get_oem_pairs`） |
+| `tests/test_oem_service.py` / `tests/test_oem_dialog.py` | 号池导入/占用/释放/绑定、假 SSH 烧录顺序与失败释放、弹窗字段与池表 |
+
+**流程要点**
+
+- 号池导入：真实 `sn_pool.csv` / `mac_pool.csv` 优先，缺失回退 `*.sample.csv`；按号唯一、重复导入幂等。
+- 烧录顺序：`PRODUCT, VENDER, CHIP, HW_VERSION, PRODUCT_TYPE, MODULE_TYPE, DTS_TYPE, SN0, SN1, MAC0, MAC1`，每项必须 `QA_PASS_OEM`。
+- 成功标记 `used` 并写绑定（`result=ok`）；失败/已有 SN 中止释放 reservation，失败记录 `result=fail`。
+- 产品类型校验：未知类型报错；SM13 的 `MODULE_TYPE` 必须非空。
+- 自动模式与手动模式共用同一路径：每台板从池中取下一对 SN/MAC，烧录一次并绑定。
 
 ---
 
@@ -159,7 +183,7 @@
 
 | 项 | 结果 |
 |----|------|
-| 单元/界面测试（stdlib unittest + Qt offscreen） | **164/164 PASS** |
+| 单元/界面测试（stdlib unittest + Qt offscreen） | **194/194 PASS** |
 | 修改脚本 `bash -n` / `sh -n`（含 `test_phoenix.sh`） | 全部通过 |
 | 真机只读验证（SE13 真机） | 当前 DTS `cv84x6_wevb_emmc`；枚举 11 条（wevb 2 / se13v1 5 / sm13v1 4）；类型匹配与 `config-` 前缀归一正确；**未写盘、未重启** |
 | 真机写入/重启 | **未执行**（需授权与牺牲板） |
@@ -169,7 +193,7 @@
 
 ## 四、已知限制
 
-1. SE13 `SE13_default.ini` 中的 OEM 字段为**占位模板**，`PRODUCT_TYPE` / `MODULE_TYPE` / `VENDER` / `HW_VERSION` / `PRODUCT` / `CHIP` 必须按实际产品确认；SE9 暂无 OEM 模板，勾选「写入OEM」会因未选择模板而 FAIL。
+1. 真实 SN/MAC 号池为生产数据，仓库只带 `*.sample.csv`；产线需把 `sn_pool.csv` / `mac_pool.csv` 放到 `platforms/SE13/oem/`。SM13 的 `MODULE_TYPE` 规则值为空，必须界面手工填写。
 3. 空 SSD 自动分区使用 MBR 风格 fdisk 交互；GPT 标签空盘可能提示不同，需真机确认。
 4. DTS 写入/重启路径仅通过 mock 与真机只读验证，正式发布前建议在牺牲板上执行一次完整写入。
 5. `pass_flag = 0x00000` 为 Web 原配置的宽松子串匹配（SE9/SE13 芯片检查）。
@@ -202,6 +226,21 @@ feat(desktop): 新增 DTS 配置与 SE13 对齐 Web，支持离线产测
 - 清理内网信息与压测脚本；离线回归测试与 README
 
 REQ-001 REQ-002 REQ-003 REQ-004 REQ-005
+
+Co-Authored-By: Claude <noreply@anthropic.com>
+```
+
+### 本次 OEM 号池提交建议
+
+```
+feat(desktop): OEM 烧录对齐 Web 号池（产品类型/SN-MAC 池/绑定）
+
+- 新增 oem_rules.json 与 sample 号池；真实号池与 bindings 不入库
+- OemStore/OemBurner/OemService：导入、占用/释放、绑定、已有 SN 拦截
+- 工具栏「OEM烧录」弹窗；测试面板产品类型 + SM13 MODULE_TYPE
+- 自动产测按板从号池分配并烧录；同步新版 burn_oem.sh
+
+REQ-009
 
 Co-Authored-By: Claude <noreply@anthropic.com>
 ```

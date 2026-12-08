@@ -15,9 +15,11 @@ from .widgets.result_view_panel import ResultViewPanel
 from .dialogs.settings_dialog import SettingsDialog
 from .dialogs.config_editor_dialog import ConfigEditorDialog
 from .dialogs.dts_config_dialog import DtsConfigDialog
+from .dialogs.oem_burn_dialog import OemBurnDialog
 from .models.result_store import ResultStore
 from .models.dts_catalog import DtsCatalog
 from .models.dts_manager import find_dts_mismatches, DtsApplyWorker
+from .models.oem_service import OemService
 from .models.auto_runner import AutoTestController
 
 
@@ -58,6 +60,9 @@ class _DtsProgressDialog(QProgressDialog):
 class MainWindow(QMainWindow):
     # 测试可替换为返回固定 selected_type() 的 fake，避免真实弹窗阻塞
     _dts_dialog_factory = DtsConfigDialog
+    # OEM 烧录弹窗/服务工厂：测试替换为空实现，避免真实号池/设备
+    _oem_dialog_factory = OemBurnDialog
+    _oem_service_factory = OemService
 
     # 类级测试 seam：替换真实模态框/后台线程，覆盖「点开始测试 → 是否写盘重启」这条
     # 安全门径。取值放在 type(self) 上而不是 self 上，避免普通函数被绑定成方法。
@@ -122,6 +127,10 @@ class MainWindow(QMainWindow):
         # 用 lambda 丢弃 clicked(bool)：_open_dts_config 的第一个参数是平台名
         self.btn_dts.clicked.connect(lambda: self._open_dts_config())
         top.addWidget(self.btn_dts)
+        self.btn_oem = QPushButton("OEM烧录")
+        self.btn_oem.setToolTip("从 SN/MAC 号池分配并烧录 OEM 信息")
+        self.btn_oem.clicked.connect(lambda: self._open_oem_burn())
+        top.addWidget(self.btn_oem)
         btn_config = QPushButton("编辑配置")
         btn_config.setToolTip("查看/编辑测试项配置文件和脚本命令")
         btn_config.clicked.connect(self._open_config_editor)
@@ -199,7 +208,9 @@ class MainWindow(QMainWindow):
         self.auto_controller.set_enabled_cases(
             self.test_config.enabled_cases(),
             self.test_config.write_oem(),
-            self.test_config.oem_profile())
+            self.test_config.product_type(),
+            self.test_config.module_type(),
+            self.test_config.force_oem())
         self.auto_controller.start(self.device_scan.scan_params())
         self._set_auto_status("自动产测：扫描设备中")
 
@@ -215,7 +226,9 @@ class MainWindow(QMainWindow):
         ctrl.set_enabled_cases(
             self.test_config.enabled_cases(),
             self.test_config.write_oem(),
-            self.test_config.oem_profile())
+            self.test_config.product_type(),
+            self.test_config.module_type(),
+            self.test_config.force_oem())
         if not target:
             self._set_auto_status("未配置 DTS，自动产测暂停")
 
@@ -250,7 +263,8 @@ class MainWindow(QMainWindow):
             self.test_config.enabled_cases(),
             self.device_scan.ssh_cred(),
             self.test_config.write_oem(),
-            self.test_config.oem_profile(),
+            self.test_config.product_type(),
+            self.test_config.module_type(),
             self.test_config.force_oem())
         self._set_auto_status("自动产测：测试 %s" % ip)
 
@@ -326,6 +340,9 @@ class MainWindow(QMainWindow):
         # 无 dts_catalog.ini 的平台不提供 DTS 配置入口
         catalog = DtsCatalog.for_platform(str(PLATFORMS_DIR), name)
         self.btn_dts.setEnabled(catalog is not None)
+        # 只有提供 OEM 规则的平台才支持号池烧录（SE9 目前没有）
+        self.btn_oem.setEnabled(
+            (PLATFORMS_DIR / name / "oem" / "oem_rules.json").is_file())
         if show_dts:
             self._open_dts_config(name)
             # 弹窗可能刚保存了新目标，同步给扫描表用于标红
@@ -358,8 +375,24 @@ class MainWindow(QMainWindow):
                     else:
                         self._maybe_start_auto()
 
+    def _open_oem_burn(self):
+        """打开 OEM 烧录弹窗：设备取自扫描表，默认带当前选中的 IP"""
+        name = self.platform_combo.currentText()
+        platform_dir = str(PLATFORMS_DIR / name)
+        selected = self.device_scan.selected_devices()
+        devices = selected or self.device_scan.devices()
+        ips = self.device_scan.selected_ips()
+        service = type(self)._oem_service_factory(
+            platform_dir, db_path=getattr(self.result_store, "db_path", None))
+        dialog = type(self)._oem_dialog_factory(
+            name, platform_dir, devices=devices,
+            current_ip=ips[0] if ips else "", service=service,
+            parent=self)
+        dialog.exec_()
+
     def _start_tests(self, enabled_cases: list, write_oem: bool,
-                     oem_profile: str = ""):
+                     product_type: str = "", module_type: str = "",
+                     force_oem: bool = False):
         # 手动开始测试优先：先退出自动产测，避免两套流程同时占用设备
         if self.auto_controller.is_running():
             self._stop_auto()
@@ -424,7 +457,7 @@ class MainWindow(QMainWindow):
 
         self.test_execution.start(ips, platform, platform_dir,
                                   enabled_cases, ssh_cred, write_oem,
-                                  oem_profile, self.test_config.force_oem())
+                                  product_type, module_type, force_oem)
 
     # ---- DTS 比对 / 配置流程 ----
 

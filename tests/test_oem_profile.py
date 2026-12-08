@@ -1,7 +1,9 @@
-"""OEM 配置模板机制测试
+"""OEM 产品类型/号池烧录的 UI 与执行器接线测试
 
-覆盖：模板发现与解析、DTS_TYPE 自动同步、UI 模板下拉框与信号，
-以及执行器按模板逐项调用 burn_oem.sh <key> <value> 的编排。
+旧版「INI 模板 + 内存 memo」已由号池（SN/MAC reserve/burn）取代：
+- 配置面板只选产品类型（SM13 额外填 MODULE_TYPE）；
+- 执行器通过 OemService.allocate_and_burn 取下一对号并烧录；
+- 本板已有 SN 时默认 SKIP，强制重烧才继续。
 """
 import os
 import unittest
@@ -11,58 +13,10 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtWidgets import QApplication
 
 from app.models import test_executor as te
-from app.models.config_service import ConfigService
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-PLATFORMS = os.path.join(ROOT, "platforms")
-SE13_DIR = os.path.join(PLATFORMS, "SE13")
-
-EXPECTED_PAIRS = [
-    ("PRODUCT_TYPE", "0x12"),
-    ("MODULE_TYPE", "SE13"),
-    ("VENDER", "SOPHGO"),
-    ("DTS_TYPE", "cv84x6_se13v1_32G"),
-    ("HW_VERSION", "V1"),
-    ("PRODUCT", "SE13"),
-    ("CHIP", "CV84X6"),
-]
-
-
-class TestOemConfigService(unittest.TestCase):
-    def setUp(self):
-        self.svc = ConfigService(SE13_DIR)
-
-    def test_profiles(self):
-        self.assertEqual(self.svc.get_oem_profiles(), ["SE13_default"])
-
-    def test_pairs(self):
-        self.assertEqual(self.svc.get_oem_pairs("SE13_default"),
-                         EXPECTED_PAIRS)
-
-    def test_missing_profile_or_platform(self):
-        self.assertEqual(self.svc.get_oem_pairs("not_exist"), [])
-        self.assertEqual(self.svc.get_oem_pairs(""), [])
-        se9 = ConfigService(os.path.join(PLATFORMS, "SE9"))
-        self.assertEqual(se9.get_oem_profiles(), [])
-
-
-class TestBuildOemPairs(unittest.TestCase):
-    def test_dts_type_overridden(self):
-        pairs = [("PRODUCT_TYPE", "0x12"),
-                 ("DTS_TYPE", "cv84x6_se13v1_32G"),
-                 ("CHIP", "CV84X6")]
-        out = te.build_oem_pairs(pairs, "cv84x6_se13v1_16G")
-        self.assertEqual(out, [("PRODUCT_TYPE", "0x12"),
-                               ("DTS_TYPE", "cv84x6_se13v1_16G"),
-                               ("CHIP", "CV84X6")])
-
-    def test_key_match_is_case_insensitive(self):
-        out = te.build_oem_pairs([("dts_type", "old")], "new")
-        self.assertEqual(out, [("dts_type", "new")])
-
-    def test_no_target_keeps_template(self):
-        pairs = [("DTS_TYPE", "cv84x6_se13v1_32G")]
-        self.assertEqual(te.build_oem_pairs(pairs, ""), pairs)
+SE13_DIR = os.path.join(ROOT, "platforms", "SE13")
+SE9_DIR = os.path.join(ROOT, "platforms", "SE9")
 
 
 class _FakeStore:
@@ -73,100 +27,155 @@ class _FakeStore:
         return self._target
 
 
-class _FakeRunner:
-    def __init__(self, result="pass"):
+class FakeOemService:
+    def __init__(self, existing=None, result=None):
+        self.existing = dict(existing or {})
+        self.result = dict(result or {"success": True, "message": "ok",
+                                      "fields": []})
         self.calls = []
-        self.result = result
 
-    def run_ssh(self, ssh, case_name, work_dir="", timeout=None,
-                extra_args=""):
-        self.calls.append((case_name, extra_args))
-        return {"result": self.result, "output": "QA_PASS_OEM",
-                "duration": 0.5}
+    def read_oem_from_ssh(self, _ssh):
+        return dict(self.existing)
+
+    def allocate_and_burn(self, *args, **kwargs):
+        self.calls.append((args, kwargs))
+        return dict(self.result)
+
+
+def _make_thread(service, product_type="0x01", module_type="S64-A0-A3-10",
+                 write_oem=True, force_oem=False):
+    orig = te.ResultStore
+    te.ResultStore = lambda: _FakeStore()
+    try:
+        return te.DutTestThread(
+            "1.1.1.1", "SE13", SE13_DIR, [], {}, write_oem=write_oem,
+            product_type=product_type, module_type=module_type,
+            force_oem=force_oem, oem_service=service)
+    finally:
+        te.ResultStore = orig
 
 
 class TestBurnOemHandler(unittest.TestCase):
-    """执行器必须按模板逐项调用 burn_oem.sh，而不是无参调用"""
-
-    def _make_thread(self):
-        orig = te.ResultStore
-        te.ResultStore = lambda: _FakeStore()
-        try:
-            thread = te.DutTestThread("1.1.1.1", "SE13", SE13_DIR, [], {})
-        finally:
-            te.ResultStore = orig
-        return thread
-
-    def test_runs_each_pair_with_args_and_dts_override(self):
-        thread = self._make_thread()
-        thread.write_oem = True
-        thread.oem_profile = "SE13_default"
+    def _run(self, service, **kwargs):
+        thread = _make_thread(service, **kwargs)
         thread.result_store = _FakeStore("cv84x6_se13v1_16G")
-        runner = _FakeRunner()
-        thread.runner = runner
-        results = []
-        thread.case_result_signal.connect(
-            lambda ip, case, res, detail, dur:
-            results.append((case, res, detail, dur)))
-
-        self.assertTrue(thread._handle_burn_oem("/data/SE13_test_files"))
-
-        expected = ["%s %s" % (k, v) for k, v in EXPECTED_PAIRS]
-        expected[3] = "DTS_TYPE cv84x6_se13v1_16G"
-        self.assertEqual([a for _, a in runner.calls], expected)
-        self.assertTrue(all(c == "burn_oem" for c, _ in runner.calls))
-        self.assertEqual(results, [("burn_oem", "pass", "", 3.5)])
-
-    def test_missing_profile_fails_without_burning(self):
-        thread = self._make_thread()
-        thread.write_oem = True
-        thread.oem_profile = ""
-        runner = _FakeRunner()
-        thread.runner = runner
         results = []
         thread.case_result_signal.connect(
             lambda ip, case, res, detail, dur:
             results.append((case, res, detail)))
+        ok = thread._handle_burn_oem("/data/SE13_test_files")
+        return ok, service, results
 
-        self.assertFalse(thread._handle_burn_oem("/data/SE13_test_files"))
-        self.assertEqual(runner.calls, [])
-        self.assertEqual(results, [("burn_oem", "fail", "未选择 OEM 配置模板")])
+    def test_existing_sn_skips_without_allocating(self):
+        service = FakeOemService(existing={"sn0": "OLD"})
+        ok, service, results = self._run(service)
+        self.assertTrue(ok)
+        self.assertEqual(service.calls, [])
+        self.assertEqual(results, [("burn_oem", "skip", "本板已烧录")])
+
+    def test_force_reburns_even_with_existing_sn(self):
+        service = FakeOemService(existing={"sn0": "OLD"})
+        ok, service, results = self._run(service, force_oem=True)
+        self.assertTrue(ok)
+        self.assertEqual(len(service.calls), 1)
+        self.assertEqual(results, [("burn_oem", "pass", "")])
+
+    def test_dts_target_and_product_type_are_passed(self):
+        service = FakeOemService()
+        _, service, _ = self._run(service)
+        args, kwargs = service.calls[0]
+        self.assertEqual(args[0], "1.1.1.1")
+        self.assertEqual(args[1], "0x01")
+        self.assertEqual(args[2], "S64-A0-A3-10")
+        self.assertEqual(args[3], "cv84x6_se13v1_16G")
+        self.assertEqual(kwargs["force"], False)
+        # 复用执行器现有 SSH 连接，避免重复建连
+        self.assertIn("ssh", kwargs["ssh_cred"])
+
+    def test_failure_result_is_reported(self):
+        service = FakeOemService(result={"success": False,
+                                         "message": "号池为空"})
+        ok, service, results = self._run(service)
+        self.assertFalse(ok)
+        self.assertEqual(results, [("burn_oem", "fail", "号池为空")])
+
+    def test_already_burned_from_service_is_skip(self):
+        service = FakeOemService(result={"success": False,
+                                         "code": "already_burned",
+                                         "message": "该设备已烧录过 SN"})
+        ok, service, results = self._run(service)
+        self.assertTrue(ok)
+        self.assertEqual(results, [("burn_oem", "skip", "本板已烧录")])
+
+    def test_missing_product_type_fails_without_allocating(self):
+        service = FakeOemService()
+        ok, service, results = self._run(service, product_type="")
+        self.assertFalse(ok)
+        self.assertEqual(service.calls, [])
+        self.assertEqual(results, [("burn_oem", "fail", "未选择产品类型")])
+
+    def test_write_oem_disabled_skips(self):
+        service = FakeOemService()
+        ok, service, results = self._run(service, write_oem=False)
+        self.assertTrue(ok)
+        self.assertEqual(service.calls, [])
+        self.assertEqual(results, [("burn_oem", "skip", "未启用写入OEM")])
 
 
-class TestOemCombo(unittest.TestCase):
+class TestOemConfigPanel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def test_populates_and_emits_selected_profile(self):
+    def setUp(self):
         from app.widgets.test_config_panel import TestConfigPanel
-        panel = TestConfigPanel()
-        panel.set_platform("SE13", SE13_DIR)
+        self.panel = TestConfigPanel()
+        self.panel.set_platform("SE13", SE13_DIR)
+        # 测试不得改写仓库里的 test_case_config.ini：拦掉落盘调用
+        self.panel.config_svc.update_case_enabled = (
+            lambda case_name, enabled: True)
 
-        self.assertEqual(panel.oem_combo.count(), 1)
-        self.assertEqual(panel.oem_combo.currentData(), "SE13_default")
-        self.assertFalse(panel.oem_combo.isEnabled())  # 未勾选写入OEM
+    def test_product_types_come_from_rules(self):
+        codes = [self.panel.oem_type_combo.itemData(i)
+                 for i in range(self.panel.oem_type_combo.count())]
+        self.assertEqual(codes, ["0x01", "0x16"])
+        self.assertEqual(self.panel.product_type(), "0x01")
+        self.assertEqual(self.panel.module_type(), "S64-A0-A3-10")
+        # SE13 的 MODULE_TYPE 自动取自规则，不需要操作员填写
+        self.assertTrue(self.panel.lbl_module.isHidden())
 
-        panel.chk_write_oem.setChecked(True)
-        self.assertTrue(panel.oem_combo.isEnabled())
+    def test_write_oem_enables_product_type_and_force(self):
+        self.assertFalse(self.panel.oem_type_combo.isEnabled())
+        self.panel.chk_write_oem.setChecked(True)
+        self.assertTrue(self.panel.oem_type_combo.isEnabled())
+        self.assertTrue(self.panel.chk_force_oem.isEnabled())
 
+    def test_sm13_shows_editable_module_type(self):
+        index = self.panel.oem_type_combo.findData("0x16")
+        self.panel.oem_type_combo.setCurrentIndex(index)
+        self.panel.chk_write_oem.setChecked(True)
+        self.assertFalse(self.panel.lbl_module.isHidden())
+        self.assertFalse(self.panel.module_edit.isHidden())
+        self.assertTrue(self.panel.module_edit.isEnabled())
+        self.panel.module_edit.setText("SM13-MOD")
+        self.assertEqual(self.panel.module_type(), "SM13-MOD")
+
+    def test_start_signal_carries_product_type_module_and_force(self):
+        self.panel.chk_write_oem.setChecked(True)
+        self.panel.chk_force_oem.setChecked(True)
         emitted = []
-        panel.test_start_requested.connect(
-            lambda cases, write_oem, profile:
-            emitted.append((write_oem, profile)))
-        panel._on_start()
-        self.assertEqual(emitted, [(True, "SE13_default")])
+        self.panel.test_start_requested.connect(
+            lambda cases, write, ptype, module, force:
+            emitted.append((write, ptype, module, force)))
+        self.panel._on_start()
+        self.assertEqual(emitted, [(True, "0x01", "S64-A0-A3-10", True)])
 
-        panel.chk_write_oem.setChecked(False)
-        self.assertFalse(panel.oem_combo.isEnabled())
-
-    def test_no_profiles_disables_combo(self):
-        from app.widgets.test_config_panel import TestConfigPanel
-        panel = TestConfigPanel()
-        panel.set_platform("SE9", os.path.join(PLATFORMS, "SE9"))
-        panel.chk_write_oem.setChecked(True)
-        self.assertFalse(panel.oem_combo.isEnabled())
-        self.assertEqual(panel.oem_combo.currentData(), None)
+    def test_platform_without_rules_has_no_product_types(self):
+        self.panel.set_platform("SE9", SE9_DIR)
+        self.assertEqual(self.panel.oem_type_combo.count(), 0)
+        self.panel.chk_write_oem.setChecked(True)
+        self.assertFalse(self.panel.oem_type_combo.isEnabled())
+        self.assertEqual(self.panel.product_type(), "")
 
 
 if __name__ == "__main__":

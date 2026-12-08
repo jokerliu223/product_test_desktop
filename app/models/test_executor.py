@@ -3,7 +3,6 @@
 从 GitHub product_test backend/services/test_executor.py 重构。
 改动：去掉 asyncio，改用 QThread；每 DUT 一线程独立执行。
 """
-import hashlib
 import re
 import threading
 import time
@@ -16,6 +15,7 @@ from .ssh_client import SSHClient
 from .script_runner import ScriptRunner
 from .config_service import ConfigService
 from .dts_catalog import DtsCatalog
+from .oem_service import OemService
 from .result_store import ResultStore
 
 
@@ -30,44 +30,6 @@ BURN_CASES_REQUIRING_INPUT = {"burn_board_sn", "burn_device_sn", "burn_mac"}
 INTERACTIVE_TIMEOUT_SECONDS = 30 * 60
 # SN/MAC 文本输入同样是人工操作，沿用同一等待上限，避免操作员慢慢填写时被误判失败
 INPUT_TIMEOUT_SECONDS = 30 * 60
-
-# OEM 已烧录记忆：key=(SN, oem_profile)。
-# - 模块级集合保证同一应用会话内不重复烧录；
-# - DUT 上的 marker 文件让重启/重连后仍能识别，避免同一块板被反复烧写。
-_OEM_BURNED_MEMO = set()
-_OEM_MEMO_LOCK = threading.Lock()
-
-
-def _oem_memo_key(sn: str, profile: str) -> tuple:
-    return ((sn or "").strip(), (profile or "").strip())
-
-
-def reset_oem_memo():
-    """清空内存中的 OEM 烧录记忆（测试/操作员强制复位用）"""
-    with _OEM_MEMO_LOCK:
-        _OEM_BURNED_MEMO.clear()
-
-
-def is_oem_burned(sn: str, profile: str) -> bool:
-    with _OEM_MEMO_LOCK:
-        return _oem_memo_key(sn, profile) in _OEM_BURNED_MEMO
-
-
-def remember_oem_burned(sn: str, profile: str):
-    key = _oem_memo_key(sn, profile)
-    # SN 未知时无法区分板子，宁可不记忆也不能误跳过后续烧录
-    if not key[0] or not key[1]:
-        return
-    with _OEM_MEMO_LOCK:
-        _OEM_BURNED_MEMO.add(key)
-
-
-def _oem_marker_path(sn: str, profile: str) -> str:
-    """DUT 侧已烧录标记路径；SN+模板变化即换新 marker（换批次会重新烧录）"""
-    raw = "%s|%s" % _oem_memo_key(sn, profile)
-    digest = hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
-    return "/data/.oem_burned_%s" % digest
-
 
 # SE13 的 SN/MAC 由 burn_oem 统一写入，Web 端同样跳过这两个独立烧录项
 SE13_SKIP_CASES = {"burn_sn", "burn_mac"}
@@ -121,26 +83,6 @@ def ddr_verdict(actual: Optional[int], expected: Optional[int]) -> str:
     return "pass" if actual == expected else "fail"
 
 
-def build_oem_pairs(profile_pairs: List[tuple],
-                    dts_target: str = "") -> List[tuple]:
-    """OEM 模板对 → 实际写入对：DTS_TYPE 以当前 DTS 目标为准
-
-    DTS_TYPE 与「DTS配置」写同一 boot1 偏移（160）。若模板里的值与选中的
-    DTS 目标不同，烧完 OEM 后设备 DTS 会被改回模板值，且与扫描表/比对结果
-    矛盾。因此只要选了 DTS 目标，就用它覆盖模板中的 DTS_TYPE（键名大小写
-    不敏感），其余键原样保留。
-    """
-    if not dts_target:
-        return list(profile_pairs)
-    pairs = []
-    for key, value in profile_pairs:
-        if key.upper() == "DTS_TYPE":
-            pairs.append((key, dts_target))
-        else:
-            pairs.append((key, value))
-    return pairs
-
-
 def is_case_skipped(platform: str, case_name: str) -> bool:
     """该平台上该 case 是否整体跳过（SE13: SN/MAC 由 burn_oem 统一写入）"""
     return ((platform or "").upper() == "SE13"
@@ -175,7 +117,8 @@ class DutTestThread(QThread):
     def __init__(self, dut_ip: str, platform_name: str,
                  platform_dir: str, enabled_cases: List[str],
                  ssh_cred: dict, write_oem: bool = False,
-                 oem_profile: str = "", force_oem: bool = False):
+                 product_type: str = "", module_type: str = "",
+                 force_oem: bool = False, oem_service: OemService = None):
         super().__init__()
         self.dut_ip = dut_ip
         self.platform_name = platform_name
@@ -183,8 +126,11 @@ class DutTestThread(QThread):
         self.enabled_cases = enabled_cases
         self.ssh_cred = ssh_cred
         self.write_oem = write_oem
-        self.oem_profile = oem_profile
+        self.product_type = product_type or ""
+        self.module_type = module_type or ""
         self.force_oem = bool(force_oem)
+        # 测试可注入假服务；None 时按 ResultStore 同库懒加载
+        self.oem_service = oem_service
 
         self._stop_event = threading.Event()       # P1-1 fix: threading.Event
         self._interaction_event = threading.Event()
@@ -477,6 +423,13 @@ class DutTestThread(QThread):
         self._emit_case_result("ddr_size_check", "pass", f"DDR: {actual}GB", 0)
         return True, ""
 
+    def _get_oem_service(self) -> OemService:
+        """懒加载 OEM 服务；与 ResultStore 共用 results.db，测试可注入假服务"""
+        if self.oem_service is None:
+            db_path = getattr(self.result_store, "db_path", None)
+            self.oem_service = OemService(self.platform_dir, db_path=db_path)
+        return self.oem_service
+
     def _handle_burn_oem(self, work_dir: str) -> bool:
         self._oem_skipped_this_run = False
         if not self.write_oem:
@@ -484,110 +437,56 @@ class DutTestThread(QThread):
             self._emit_case_result("burn_oem", "skip", "未启用写入OEM", 0)
             return True
 
-        if not self.oem_profile:
-            self._emit_case_result("burn_oem", "fail", "未选择 OEM 配置模板", 0)
+        if not self.product_type:
+            self._emit_case_result("burn_oem", "fail", "未选择产品类型", 0)
             return False
 
-        pairs = self.config_svc.get_oem_pairs(self.oem_profile)
-        if not pairs:
-            self._emit_case_result(
-                "burn_oem", "fail",
-                "OEM 配置模板为空或不存在: %s" % self.oem_profile, 0)
-            return False
-
-        # OEM 每块板只烧一次：同一 (SN, 模板) 已烧过则跳过。
-        # 产线可能频繁复测同一块板，重复烧 eMMC 既伤存储又浪费时间；
-        # 换模板/换批次（SN 或 profile 变化）或勾选「强制重烧」时必须重烧。
-        sn = self._read_device_sn()
-        if not self.force_oem and sn and self._oem_already_burned(sn):
+        service = self._get_oem_service()
+        # 已有 SN 的板子默认拦截：重复烧录会覆盖唯一号且不可逆。
+        # 读不到 OEM 只记录日志并继续，不能因一次读取抖动挡住整条产线。
+        existing = {}
+        try:
+            existing = service.read_oem_from_ssh(self.ssh)
+        except Exception as exc:
+            self.log_signal.emit(self.dut_ip, "读取已有 OEM 失败: %s" % exc)
+        existing_sn = ((existing.get("sn0") or "").strip()
+                       or (existing.get("sn1") or "").strip())
+        if existing_sn and not self.force_oem:
             self.log_signal.emit(
-                self.dut_ip, "本板 OEM 已烧录（SN=%s, 模板=%s），跳过" % (sn, self.oem_profile))
+                self.dut_ip, "本板已烧录 SN（%s），跳过" % existing_sn)
             self._oem_skipped_this_run = True
-            self._emit_case_result("burn_oem", "skip", "本板 OEM 已烧录", 0)
+            self._emit_case_result("burn_oem", "skip", "本板已烧录", 0)
             return True
 
-        # 模板里的 DTS_TYPE 必须跟当前选中的 DTS 目标一致，见 build_oem_pairs
+        # DTS_TYPE 以「DTS配置」目标为准；未配置时由服务回落到规则默认值
         dts_target = self.result_store.get_setting(
             "dts_target_%s" % self.platform_name, "")
-        pairs = build_oem_pairs(pairs, dts_target)
-
-        duration = 0.0
-        failures = []
-        for key, value in pairs:
-            result = self.runner.run_ssh(
-                self.ssh, "burn_oem", work_dir=work_dir,
-                extra_args="%s %s" % (key, value))
-            duration += result.get("duration", 0)
-            if result["result"] != "pass":
-                failures.append("%s: %s" % (key, self._oem_fail_reason(result)))
-
-        if failures:
-            self._emit_case_result("burn_oem", "fail",
-                                   "；".join(failures), duration)
+        cred = dict(self.ssh_cred or {})
+        # 复用执行器现有 SSH 连接，避免为烧录重复建连/重复认证
+        cred["ssh"] = self.ssh
+        started = time.time()
+        try:
+            result = service.allocate_and_burn(
+                self.dut_ip, self.product_type, self.module_type,
+                dts_target, force=self.force_oem, ssh_cred=cred,
+                log_cb=lambda msg: self.log_signal.emit(self.dut_ip, msg))
+        except Exception as exc:
+            self._emit_case_result("burn_oem", "fail", str(exc),
+                                   time.time() - started)
             return False
 
-        # 烧录成功才记忆：失败不能标记，否则下次会误跳过
-        if not sn:
-            # 有些模板不在 OEMconfig 里留 SN，烧完后再读一次（boot1 已写入）
-            sn = self._read_device_sn()
-        if sn:
-            remember_oem_burned(sn, self.oem_profile)
-            self._write_oem_marker(sn)
-        self._emit_case_result("burn_oem", "pass", "", duration)
-        return True
-
-    def _read_device_sn(self) -> str:
-        """读取本板 SN：优先 boot1 原始区（烧录后立即可读），再退回 OEMconfig
-
-        自动复测不重启时 OEMconfig 可能还是旧值，boot1 才是权威。
-        """
-        try:
-            stdout, _, code = self.ssh.exec_cmd(
-                "dd if=/dev/mmcblk0boot1 bs=1 count=64 skip=0 2>/dev/null | tr -d '\\000'",
-                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
-            if code == 0 and (stdout or "").strip():
-                return (stdout or "").strip()
-        except Exception:
-            pass
-        try:
-            out, _, _ = self.ssh.exec_cmd(
-                "grep -i sn /factory/OEMconfig.ini 2>/dev/null | head -1",
-                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
-            if out and "=" in out:
-                return out.strip().split("=", 1)[1].strip()
-        except Exception:
-            pass
-        return ""
-
-    def _oem_already_burned(self, sn: str) -> bool:
-        if is_oem_burned(sn, self.oem_profile):
+        duration = time.time() - started
+        if result.get("success"):
+            self._emit_case_result("burn_oem", "pass", "", duration)
             return True
-        # DUT marker 让重启/换连接后仍能识别；读不到就当作未烧，不能误跳过
-        try:
-            stdout, _, _ = self.ssh.exec_cmd(
-                "test -f %s && echo yes || echo no" % _oem_marker_path(sn, self.oem_profile),
-                timeout=5)
-            return "yes" in (stdout or "").lower()
-        except Exception:
-            return False
-
-    def _write_oem_marker(self, sn: str):
-        try:
-            self.ssh.exec_cmd(
-                "touch %s" % _oem_marker_path(sn, self.oem_profile),
-                timeout=5, sudo=True, sudo_password=self._sudo_pwd)
-        except Exception:
-            # marker 写失败不影响本轮结果，内存记忆仍可避免会话内重复烧录
-            pass
-
-    @staticmethod
-    def _oem_fail_reason(result: dict) -> str:
-        """从单次 burn_oem 输出提取失败原因；提取不到时退回执行结果"""
-        output = result.get("output", "") or ""
-        lines = [line.strip() for line in output.split("\n") if line.strip()]
-        hits = [line for line in lines
-                if "QA_FAIL" in line or "fail" in line.lower()]
-        return hits[-1] if hits else (result.get("result") or "失败")
+        if result.get("code") == "already_burned":
+            self._oem_skipped_this_run = True
+            self._emit_case_result("burn_oem", "skip", "本板已烧录", duration)
+            return True
+        self._emit_case_result(
+            "burn_oem", "fail",
+            result.get("message") or "OEM 烧录失败", duration)
+        return False
 
     def _handle_interactive(self, case_name: str, label: str) -> tuple:
         self.interaction_signal.emit(self.dut_ip, case_name,
@@ -757,7 +656,8 @@ class TestManager(QObject):
     def start_tests(self, dut_ips: List[str], platform_name: str,
                     platform_dir: str, enabled_cases: List[str],
                     ssh_cred: dict, write_oem: bool = False,
-                    oem_profile: str = "", force_oem: bool = False):
+                    product_type: str = "", module_type: str = "",
+                    force_oem: bool = False):
         self._batch_ips = list(dut_ips)
         self._summaries = {}
         threads = []
@@ -767,7 +667,8 @@ class TestManager(QObject):
                 platform_dir=platform_dir,
                 enabled_cases=enabled_cases,
                 ssh_cred=ssh_cred, write_oem=write_oem,
-                oem_profile=oem_profile, force_oem=force_oem))
+                product_type=product_type, module_type=module_type,
+                force_oem=force_oem))
         # 返回本次批次新线程：面板只连接它们，不遍历可能残留旧对象的字典
         return threads
 

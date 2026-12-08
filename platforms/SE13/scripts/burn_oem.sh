@@ -127,9 +127,22 @@ echo 1 > /sys/block/mmcblk0boot1/force_ro
 
 /usr/sbin/read_oem.sh
 
-r_value=$(grep -w $name /factory/OEMconfig.ini | awk '{print $3}')
-if [ $r_value != $value ]; then
-	echo "Verify $name failed"
+# SE13 的 read_oem.sh 输出键名：SN0->SN, SN1->DEVICE_SN
+case "$name" in
+	SN0) read_key="SN" ;;
+	SN1) read_key="DEVICE_SN" ;;
+	*)   read_key="$name" ;;
+esac
+r_value=$(grep -w "$read_key" /factory/OEMconfig.ini | awk '{print $3}')
+if [ "$type" = "hex" ]; then
+	r_norm=$(echo "$r_value" | tr 'A-F' 'a-f' | sed 's/^0x//')
+	v_norm=$(echo "$value"  | tr 'A-F' 'a-f' | sed 's/^0x//')
+	verify_ok=$([ "$r_norm" = "$v_norm" ] && echo 1 || echo 0)
+else
+	verify_ok=$([ "$r_value" = "$value" ] && echo 1 || echo 0)
+fi
+if [ "$verify_ok" != "1" ]; then
+	echo "Verify $name failed (read=$r_value expect=$value)"
 	echo "QA_FAIL_OEM"
 	exit 1
 else

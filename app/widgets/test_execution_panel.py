@@ -82,7 +82,8 @@ class TestExecutionPanel(QWidget):
 
     def start(self, ips: list, platform: str, platform_dir: str,
               enabled_cases: list, ssh_cred: dict, write_oem: bool,
-              oem_profile: str = "", force_oem: bool = False):
+              product_type: str = "", module_type: str = "",
+              force_oem: bool = False):
         if not ips:
             QMessageBox.warning(self, "提示", "请先扫描并选择至少一台设备")
             return
@@ -99,7 +100,7 @@ class TestExecutionPanel(QWidget):
         threads = self._manager.start_tests(
             ips, platform, platform_dir,
             enabled_cases, ssh_cred, write_oem,
-            oem_profile, force_oem)
+            product_type, module_type, force_oem)
 
         # 只连接本批次新线程，避免遍历 _threads 时碰到上一批已析构的对象
         for thread in threads:

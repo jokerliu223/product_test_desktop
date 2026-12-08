@@ -1,23 +1,26 @@
 """测试配置面板 — 网格并列布局 + 可编辑配置"""
+from pathlib import Path
+
 from PyQt5.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
     QGroupBox, QCheckBox, QPushButton, QLabel,
-    QScrollArea, QFrame, QComboBox,
+    QScrollArea, QFrame, QComboBox, QLineEdit,
 )
 from PyQt5.QtCore import pyqtSignal
 
 from ..models.config_service import ConfigService
+from ..models.oem_service import load_rules
 
 
 class TestConfigPanel(QWidget):
-    # (enabled_cases, write_oem, oem_profile)
-    test_start_requested = pyqtSignal(list, bool, str)
+    # (enabled_cases, write_oem, product_type, module_type, force_oem)
+    test_start_requested = pyqtSignal(list, bool, str, str, bool)
 
     def __init__(self):
         super().__init__()
         self.config_svc = None
         self._checkboxes = {}
-        self._oem_profiles = []
+        self._oem_rules = {}
         self._setup_ui()
 
     def _setup_ui(self):
@@ -52,19 +55,32 @@ class TestConfigPanel(QWidget):
         self.chk_write_oem = QCheckBox("写入OEM")
         self.chk_write_oem.setToolTip("首次测试或更换eMMC后必须勾选")
         btn_row.addWidget(self.chk_write_oem)
-        btn_row.addWidget(QLabel("模板:"))
-        self.oem_combo = QComboBox()
-        self.oem_combo.setMinimumWidth(140)
-        self.oem_combo.setToolTip("选择 platforms/<平台>/oem/ 下的 OEM 配置模板")
-        self.oem_combo.setEnabled(False)
-        btn_row.addWidget(self.oem_combo)
+        btn_row.addWidget(QLabel("产品类型:"))
+        self.oem_type_combo = QComboBox()
+        self.oem_type_combo.setMinimumWidth(210)
+        self.oem_type_combo.setToolTip(
+            "OEM 产品类型（来自 platforms/<平台>/oem/oem_rules.json）")
+        self.oem_type_combo.setEnabled(False)
+        self.oem_type_combo.currentIndexChanged.connect(
+            self._on_oem_type_changed)
+        btn_row.addWidget(self.oem_type_combo)
+        # MODULE_TYPE 只有 SM13 需要人工填写；SE13 使用产品类型里的固定值
+        self.lbl_module = QLabel("MODULE_TYPE:")
+        self.lbl_module.setVisible(False)
+        btn_row.addWidget(self.lbl_module)
+        self.module_edit = QLineEdit()
+        self.module_edit.setFixedWidth(160)
+        self.module_edit.setPlaceholderText("SM13 手工填写")
+        self.module_edit.setEnabled(False)
+        self.module_edit.setVisible(False)
+        btn_row.addWidget(self.module_edit)
         # 默认按「一块板只烧一次」跳过已烧过的板；换批次/复用芯片时勾选强制重烧
         self.chk_force_oem = QCheckBox("强制重烧OEM")
         self.chk_force_oem.setToolTip(
             "忽略本板已烧录记录，重新写入 OEM（换批次或复用芯片时勾选）")
         self.chk_force_oem.setEnabled(False)
         btn_row.addWidget(self.chk_force_oem)
-        # 只有勾选写入OEM 才允许选模板，避免误以为会写入
+        # 只有勾选写入OEM 才允许选产品类型/填 MODULE_TYPE，避免误以为会写入
         self.chk_write_oem.stateChanged.connect(self._update_oem_enabled)
         btn_row.addStretch()
         btn_start = QPushButton("开始测试")
@@ -76,28 +92,53 @@ class TestConfigPanel(QWidget):
 
     def set_platform(self, name: str, platform_dir: str):
         self.config_svc = ConfigService(platform_dir)
-        self._populate_oem_profiles()
+        self._populate_oem_types(platform_dir)
         self._build_groups(name)
 
-    def _populate_oem_profiles(self):
-        """切换平台时重建模板列表；当前选择能保留就保留"""
-        previous = self.oem_combo.currentData()
-        self.oem_combo.clear()
-        self._oem_profiles = (self.config_svc.get_oem_profiles()
-                              if self.config_svc else [])
-        for profile in self._oem_profiles:
-            self.oem_combo.addItem(profile, profile)
-        if not self._oem_profiles:
-            self.oem_combo.addItem("无OEM模板")
-        else:
-            idx = self.oem_combo.findData(previous)
-            if idx >= 0:
-                self.oem_combo.setCurrentIndex(idx)
+    def _populate_oem_types(self, platform_dir: str):
+        """切换平台时重建产品类型列表；当前选择能保留就保留"""
+        previous = self.product_type()
+        # 没有 oem_rules.json 的平台（如 SE9）不支持号池烧录，保持下拉框为空，
+        # 避免把 SE13/SM13 的默认产品类型误用到其它平台。
+        rules_path = Path(platform_dir) / "oem" / "oem_rules.json"
+        self._oem_rules = load_rules(platform_dir) if rules_path.is_file() else {}
+        self.oem_type_combo.blockSignals(True)
+        self.oem_type_combo.clear()
+        for product in self._oem_rules.get("product_types", []):
+            code = str(product.get("code", ""))
+            label = "%s %s" % (code, product.get("label") or code)
+            self.oem_type_combo.addItem(label, code)
+        idx = self.oem_type_combo.findData(previous)
+        if idx >= 0:
+            self.oem_type_combo.setCurrentIndex(idx)
+        self.oem_type_combo.blockSignals(False)
+        self._on_oem_type_changed()
+
+    def _current_product(self) -> dict:
+        code = self.product_type()
+        for product in self._oem_rules.get("product_types", []):
+            if str(product.get("code", "")) == code:
+                return product
+        return {}
+
+    def _is_sm13(self) -> bool:
+        return (self._current_product().get("line") or "") == "SM13"
+
+    def _on_oem_type_changed(self, *_args):
+        product = self._current_product()
+        # 产品类型决定 MODULE_TYPE 默认值；SM13 允许操作员覆盖
+        self.module_edit.setText(product.get("module_type", "") or "")
         self._update_oem_enabled()
 
     def _update_oem_enabled(self):
         enabled = self.chk_write_oem.isChecked()
-        self.oem_combo.setEnabled(bool(self._oem_profiles) and enabled)
+        has_types = self.oem_type_combo.count() > 0
+        self.oem_type_combo.setEnabled(bool(has_types) and enabled)
+        # MODULE_TYPE 仅 SM13 有意义，其它产品线隐藏，避免误导
+        show_module = self._is_sm13()
+        self.lbl_module.setVisible(show_module)
+        self.module_edit.setVisible(show_module)
+        self.module_edit.setEnabled(show_module and enabled)
         # 未勾选写入OEM 时强制重烧没有意义
         self.chk_force_oem.setEnabled(enabled)
         if not enabled:
@@ -171,12 +212,19 @@ class TestConfigPanel(QWidget):
     def write_oem(self) -> bool:
         return self.chk_write_oem.isChecked()
 
-    def oem_profile(self) -> str:
-        return self.oem_combo.currentData() or ""
+    def product_type(self) -> str:
+        return self.oem_type_combo.currentData() or ""
+
+    def module_type(self) -> str:
+        """SM13 取操作员输入；其它产品线取规则里的固定 MODULE_TYPE"""
+        if self._is_sm13():
+            return self.module_edit.text().strip()
+        return (self._current_product().get("module_type", "") or "").strip()
 
     def force_oem(self) -> bool:
         return self.chk_force_oem.isChecked()
 
     def _on_start(self):
         self.test_start_requested.emit(
-            self.enabled_cases(), self.write_oem(), self.oem_profile())
+            self.enabled_cases(), self.write_oem(),
+            self.product_type(), self.module_type(), self.force_oem())

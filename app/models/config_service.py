@@ -5,7 +5,7 @@
 """
 import configparser
 from pathlib import Path
-from typing import List, Dict, Callable, Tuple
+from typing import List, Dict, Callable
 
 
 # 平台名 → 对应的 test_case_config.ini section 名（显式映射，避免依赖文件顺序）
@@ -29,48 +29,6 @@ class ConfigService:
     @property
     def config_dir(self) -> Path:
         return self._config_dir
-
-    # ----------------------------------------------------------------
-    # oem/*.ini — OEM 烧录模板
-    # ----------------------------------------------------------------
-
-    def get_oem_profiles(self) -> List[str]:
-        """列出 platforms/<平台>/oem/ 下的配置模板名（不含 .ini，排序）
-
-        没有 oem 目录或目录为空时返回 []，UI 据此禁用模板下拉框。
-        """
-        oem_dir = self._platform_dir / "oem"
-        if not oem_dir.is_dir():
-            return []
-        return sorted(p.stem for p in oem_dir.glob("*.ini") if p.is_file())
-
-    def get_oem_pairs(self, profile: str) -> List[Tuple[str, str]]:
-        """解析 oem/<profile>.ini → 有序 (key, value) 列表
-
-        跳过空行、#/; 注释和 [section] 行；文件缺失或读取失败返回 []。
-        顺序即 burn_oem.sh 的调用顺序（SN0 → SN1 → ...）。
-        """
-        if not profile:
-            return []
-        path = self._platform_dir / "oem" / ("%s.ini" % profile)
-        if not path.is_file():
-            self._log(f"OEM 模板未找到: {path}")
-            return []
-        pairs = []
-        try:
-            with open(str(path), encoding="utf-8") as fh:
-                for raw in fh:
-                    line = raw.strip()
-                    if not line or line[0] in "#;[" or "=" not in line:
-                        continue
-                    key, value = line.split("=", 1)
-                    key, value = key.strip(), value.strip()
-                    if key:
-                        pairs.append((key, value))
-        except OSError as e:
-            self._log(f"OEM 模板读取失败: {path} — {e}")
-            return []
-        return pairs
 
     # ----------------------------------------------------------------
     # INI 读取（带异常保护）

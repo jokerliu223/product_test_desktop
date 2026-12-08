@@ -177,6 +177,10 @@ class DeviceScanPanel(QWidget):
                 devs.append(self._devices[row])
         return devs
 
+    def devices(self) -> list:
+        """返回当前扫描到的全部（SSH 可用）设备，供 OEM 弹窗选择"""
+        return list(self._devices)
+
     def ssh_cred(self) -> dict:
         return {
             "user": self.user_edit.text(),
